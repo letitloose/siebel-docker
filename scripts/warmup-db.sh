@@ -9,19 +9,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; source .env; set +a
 
-echo "==> [warmup] Marking hot config tables as CACHE..."
-docker compose exec -T oracle19c \
-    sqlplus -s sys/"${ORACLE_PWD}"@//localhost:1521/ORCLPDB1 as sysdba << 'SQL'
-ALTER TABLE siebel.s_app_ver  CACHE;
-ALTER TABLE siebel.s_sys_pref CACHE;
-ALTER TABLE siebel.s_resp     CACHE;
-ALTER TABLE siebel.s_role     CACHE;
-ALTER TABLE siebel.s_appl_emp CACHE;
-ALTER TABLE siebel.s_user     CACHE;
-ALTER TABLE siebel.s_postn    CACHE;
-EXIT;
-SQL
-
 echo "==> [warmup] Scanning all SIEBEL tables into buffer cache (this takes a while)..."
 docker compose exec -T oracle19c \
     sqlplus -s sys/"${ORACLE_PWD}"@//localhost:1521/ORCLPDB1 as sysdba << 'SQL'

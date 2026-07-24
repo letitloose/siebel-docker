@@ -89,7 +89,10 @@ wait_for_deployed() {
 echo "==> Recreating the mde container for a guaranteed clean starting state"
 docker compose up -d --force-recreate mde
 echo "==> Waiting for Siebel schema to be ready"
-echo "    On first run this takes ~2 hours (DB creation + schema import). Polling every 5 minutes..."
+echo "    Existing DB: ready in seconds. First run: ~2 hours (DB creation + schema import)."
+echo "    Polling every 10s for the first 5 minutes, then every 5 minutes if still waiting."
+db_wait_start=$(date +%s)
+db_poll_interval=10
 while true; do
     schema_ready=$(docker compose exec -T oracle19c bash -c \
         "echo 'SELECT count(*) FROM siebel.s_app_ver;' | timeout 30 sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
@@ -104,6 +107,12 @@ while true; do
         break
     fi
 
+    elapsed=$(( $(date +%s) - db_wait_start ))
+    if [ "$elapsed" -gt 300 ] && [ "$db_poll_interval" -eq 10 ]; then
+        db_poll_interval=300
+        echo "    [$(date '+%H:%M:%S')] Full DB import detected — switching to 5-minute polling."
+    fi
+
     imported=$(docker compose exec -T oracle19c grep -c '. . imported' /opt/oracle/dumps/impdp_siebel.log 2>/dev/null || echo 0)
     last_obj=$(docker compose logs oracle19c 2>/dev/null \
         | grep "Processing object type" | tail -1 \
@@ -113,10 +122,20 @@ while true; do
     else
         echo "    [$(date '+%H:%M:%S')] Waiting for database..."
     fi
-    echo "                    Next check in 5 minutes..."
-    sleep 300
+    sleep "$db_poll_interval"
 done
 echo "    [$(date '+%H:%M:%S')] Siebel schema ready."
+
+echo "==> Marking hot config tables as CACHE (one-time DDL, persists in DB)"
+docker compose exec -T oracle19c \
+    sqlplus -s sys/"${ORACLE_PWD}"@//localhost:1521/ORCLPDB1 as sysdba << SQL
+ALTER TABLE siebel.s_app_ver  CACHE;
+ALTER TABLE siebel.s_sys_pref CACHE;
+ALTER TABLE siebel.s_resp     CACHE;
+ALTER TABLE siebel.s_user     CACHE;
+ALTER TABLE siebel.s_postn    CACHE;
+EXIT;
+SQL
 
 echo "==> Starting internal Tomcat (Cloud Gateway)"
 docker compose exec -T --workdir /config mde bash ./start_ai_internal.sh
@@ -381,43 +400,44 @@ api POST /cloudgateway/deployments/swsm/ "{
 }"
 wait_for_deployed "/cloudgateway/deployments/swsm/siebsai1"
 
-echo "==> Restarting Application Interface to load the deployed profile"
-docker compose exec -T mde bash -c '
-    pid=$(pgrep -f "catalina.home=/siebel/mde/applicationcontainer_external" | head -1)
-    if [ -n "$pid" ]; then
-        kill -9 "$pid"
-        while kill -0 "$pid" 2>/dev/null; do sleep 1; done
-        echo "    Old Application Interface process gone."
-    fi'
-docker compose exec -T --workdir /config mde bash ./start_ai_external.sh
-
-echo "==> Waiting for Application Interface to come up with deployed profile"
-echo "    Polling /auth — 404 means profile not yet loaded, other responses mean it is."
-until status=$(curl -sk --max-time 30 \
-        -X POST "${MDE_URL}/auth" \
-        -H "Content-Type: application/json" \
-        -d "{\"username\":\"${AI_USERNAME}\",\"password\":\"${AI_USER_PWD}\"}" \
-        -w "\n%{http_code}" | tail -1); \
-    [ "$status" != "404" ] && [ "$status" != "000" ]; do
-    echo "    [$(date '+%H:%M:%S')] /auth returned ${status} — waiting for profile load..."
-    sleep 10
-done
-echo "    [$(date '+%H:%M:%S')] Profile loaded — /auth endpoint is registered."
+echo "==> Patching Application Interface config"
+# Step 9 writes CGHostURI (FQDN) and SWSMProfile=<node-name> (siebsai1).
+# The profile endpoint GET /profiles/swsm/{name} expects the profile name (ai_profile),
+# not the node name (siebsai1), so we patch it here. The file stays in the container
+# writable layer and persists across docker compose stop/start — no restore needed.
+docker compose exec -T mde bash -c "
+    sed -i 's/^SWSMProfile=siebsai1\$/SWSMProfile=ai_profile/' \
+        /siebel/mde/applicationcontainer_external/webapps/applicationinterface.properties
+"
+echo "    SWSMProfile patched to ai_profile (profile name, not node name)."
 
 echo "==> Waiting for Object Managers to initialise"
-echo "    On first bootstrap this takes 20-30 min (loading the Siebel repository from the DB)."
-echo "    Subsequent restarts take 3-5 min."
-until response=$(curl -sk --max-time 300 \
-        -X POST "${MDE_URL}/auth" \
-        -H "Content-Type: application/json" \
-        -d "{\"username\":\"${AI_USERNAME}\",\"password\":\"${AI_USER_PWD}\"}" \
-        -w "\n%{http_code}"); \
-    echo "$response" | grep -q '"token"'; do
-    status=$(echo "$response" | tail -1)
-    echo "    [$(date '+%H:%M:%S')] /auth returned HTTP ${status} — OMs still initialising..."
+echo "    First bootstrap: 20-30 min (loading Siebel repository from Oracle)."
+echo "    Re-bootstrap with existing DB: 3-5 min."
+om_wait_start=$(date +%s)
+om_warned=0
+while true; do
+    # The bare app URL always returns a static JS bootstrap page (200, never useful).
+    # ?SWECmd=Start actually hits an OM. When an OM is ready it returns the Open UI
+    # login page whose body has class "siebui-login-body". Error/loading pages don't.
+    http_out=$(curl -sk --max-time 30 -w '\n%{http_code}' \
+        "https://localhost:4443/siebel/app/publicsector/${SIEBEL_PRIMARY_LANG}?SWECmd=Start" 2>/dev/null)
+    status=$(printf '%s' "$http_out" | tail -n1)
+    body=$(printf '%s' "$http_out" | head -n -1)
+    if [ "$status" = "200" ] && echo "$body" | grep -qi "siebui-login-body"; then
+        break
+    fi
+    echo "    [$(date '+%H:%M:%S')] HTTP ${status} — OMs still initialising..."
+    elapsed=$(( $(date +%s) - om_wait_start ))
+    if [ "$om_warned" -eq 0 ] && [ "$elapsed" -gt 2700 ]; then
+        echo "    WARNING: OMs still not ready after 45 min — this may indicate a problem."
+        echo "    Check if Siebel Server is still alive:"
+        echo "      docker compose exec mde bash -c 'ps aux | grep siebsrvr | grep -v grep'"
+        om_warned=1
+    fi
     sleep 15
 done
-echo "    Object managers ready."
+echo "    [$(date '+%H:%M:%S')] Object managers ready."
 
 echo "==> Triggering Web Tools Object Manager initialisation in background (10-20 min)"
 curl -sk --max-time 1200 \

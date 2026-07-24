@@ -1,59 +1,135 @@
 #!/bin/bash
-# Restart already-provisioned containers without rebuilding or re-bootstrapping.
-# Use this after docker compose stop or a machine reboot.
-# Never use docker compose down -v — that destroys the Oracle data volume.
+# Self-contained restart: stops any running containers, clears operational
+# artifacts (logs, stale IPC/state files), then starts everything fresh.
+#
+# Safe to run repeatedly — all steps are idempotent.
+# Never use docker compose down -v — destroys the Oracle data volume.
 export MSYS_NO_PATHCONV=1
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-set -a
-source .env
-set +a
+set -a; source .env; set +a
 
 MDE_URL="https://localhost:4443/siebel/v1.0"
-CURL_MAX_TIME=120
+
+echo "==> Shutting down"
+./scripts/stop.sh
 
 echo "==> Starting containers"
 docker compose start oracle19c mde
 
-echo "==> Waiting for Oracle to be ready"
+echo "==> Waiting for Oracle to be ready — expect 1-3 min"
+ora_start=$(date +%s)
 until docker compose exec -T oracle19c bash -c \
     "echo 'SELECT count(*) FROM siebel.s_app_ver;' | sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
     2>/dev/null | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$'; do
-    echo "    [$(date '+%H:%M:%S')] Waiting for database..."
+    echo "    [$(date '+%H:%M:%S')] (+$(( $(date +%s) - ora_start ))s) Waiting for database..."
     sleep 10
 done
 echo "    [$(date '+%H:%M:%S')] Database ready."
 
-echo "==> Starting internal Tomcat (Cloud Gateway)"
+echo "==> Clearing operational logs and stale IPC state"
+docker compose exec -T mde bash -c '
+    rm -f /siebel/mde/siebsrvr/log/*.log
+    rm -f /siebel/mde/siebsrvr/enterprises/dev01/siebses1/log/*.log 2>/dev/null || true
+    rm -f /siebel/mde/applicationcontainer_internal/logs/*.log \
+           /siebel/mde/applicationcontainer_internal/logs/*.txt 2>/dev/null || true
+    rm -f /siebel/mde/applicationcontainer_external/logs/*.log \
+           /siebel/mde/applicationcontainer_external/logs/*.txt 2>/dev/null || true
+    rm -f /siebel/mde/gtwysrvr/log/*.log 2>/dev/null || true
+    rm -f /siebel/mde/siebsrvr/sys/osdf.*
+    rm -f /siebel/mde/siebsrvr/mw/.mw/core_data/*/logs/*.log 2>/dev/null || true
+'
+echo "    Done."
+
+echo "==> Starting Gateway Server (Name Server + ZooKeeper) — expect ~20 s"
+docker compose exec -T --workdir /config mde bash ./start_01_gateway.sh
+echo "    Waiting for ZooKeeper (port 2322) to accept connections..."
+zk_start=$(date +%s)
+until docker compose exec -T mde bash -c \
+    'echo "" > /dev/tcp/localhost/2322' 2>/dev/null; do
+    echo "    [$(date '+%H:%M:%S')] (+$(( $(date +%s) - zk_start ))s) ZooKeeper not yet listening..."
+    sleep 5
+done
+echo "    [$(date '+%H:%M:%S')] Gateway ready (ZooKeeper up on port 2322)."
+
+echo "==> Starting internal Tomcat (Cloud Gateway) — expect ~45 s"
 docker compose exec -T --workdir /config mde bash ./start_ai_internal.sh
+echo "    Waiting for Cloud Gateway management port (5090) to accept connections..."
+cg_start=$(date +%s)
+until docker compose exec -T mde bash -c \
+    'echo "" > /dev/tcp/localhost/5090' 2>/dev/null; do
+    echo "    [$(date '+%H:%M:%S')] (+$(( $(date +%s) - cg_start ))s) Cloud Gateway not yet listening..."
+    sleep 5
+done
+echo "    [$(date '+%H:%M:%S')] Cloud Gateway up."
 
-echo "==> Starting external Tomcat (Application Interface)"
+echo "==> Starting Siebel Server — expect ~30 s"
+# gtwysrvr may auto-start siebsvc from autostart=yes ZK state (written by stop_server -f
+# in stop.sh's force-kill path). That's fine — if siebsvc is already running we just use
+# it. start_server will say "already running" and exit 0; we verify the process exists.
+echo "    Launching Siebel Server (no-op if already auto-started by gtwysrvr)..."
+docker compose exec -T --workdir /config mde bash ./start_02_siebsrvr.sh
+echo "    Verifying siebsvc process is running..."
+siebsvc_pid=$(docker compose exec -T mde bash -c \
+    "pgrep -f 'siebsvc.*siebsrvr' 2>/dev/null | head -1" 2>/dev/null | tr -d '[:space:]')
+if [ -z "$siebsvc_pid" ]; then
+    echo "    ERROR: siebsvc not running after start_server — start_server may have failed silently."
+    echo "    Check: docker compose exec mde bash -c 'ls -lt /siebel/mde/siebsrvr/log/'"
+    exit 1
+fi
+echo "    siebsvc is running (PID ${siebsvc_pid})."
+
+echo "==> Starting external Tomcat (Application Interface) — expect ~45 s"
 docker compose exec -T --workdir /config mde bash ./start_ai_external.sh
+echo "    Waiting for Application Interface HTTPS port (4443) to accept connections..."
+ai_start=$(date +%s)
+until curl -sk --max-time 5 -o /dev/null -w '%{http_code}' \
+    "https://localhost:4443/" 2>/dev/null | grep -qE '^[0-9]'; do
+    echo "    [$(date '+%H:%M:%S')] (+$(( $(date +%s) - ai_start ))s) Application Interface not yet listening..."
+    sleep 5
+done
+echo "    [$(date '+%H:%M:%S')] Application Interface up."
 
-echo "==> Waiting for Cloud Gateway to be ready"
+echo "==> Waiting for Cloud Gateway API to be ready (end-to-end check) — expect ~30 s"
+cgapi_start=$(date +%s)
 until [ "$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' \
     "${MDE_URL}/cginfo" --user "${AI_USERNAME}:${AI_USER_PWD}")" = "200" ]; do
-    echo "    [$(date '+%H:%M:%S')] Waiting for Cloud Gateway..."
+    echo "    [$(date '+%H:%M:%S')] (+$(( $(date +%s) - cgapi_start ))s) Cloud Gateway API not yet responding..."
     sleep 10
 done
-echo "    [$(date '+%H:%M:%S')] Cloud Gateway ready."
+echo "    [$(date '+%H:%M:%S')] Cloud Gateway API ready."
 
 echo "==> Warming Oracle buffer cache in background (5-15 min)"
 ./scripts/warmup-db.sh &
 
-echo "==> Waiting for Object Managers to initialise (3-5 min)"
-until response=$(curl -sk --max-time 300 \
-        -X POST "${MDE_URL}/auth" \
-        -H "Content-Type: application/json" \
-        -d "{\"username\":\"${AI_USERNAME}\",\"password\":\"${AI_USER_PWD}\"}" \
-        -w "\n%{http_code}"); \
-    echo "$response" | grep -q '"token"'; do
-    status=$(echo "$response" | tail -1)
-    echo "    [$(date '+%H:%M:%S')] /auth returned HTTP ${status} — OMs still initialising..."
+echo "==> Waiting for Object Managers to initialise — expect 3-5 min"
+om_wait_start=$(date +%s)
+om_warned=0
+while true; do
+    # The bare app URL always returns a static JS bootstrap page (200, never useful).
+    # ?SWECmd=Start actually hits an OM. When an OM is ready it returns the Open UI
+    # login page whose body has class "siebui-login-body". Error/loading pages don't.
+    http_out=$(curl -sk --max-time 30 -w '\n%{http_code}' \
+        "https://localhost:4443/siebel/app/publicsector/${SIEBEL_PRIMARY_LANG}?SWECmd=Start" 2>/dev/null)
+    status=$(printf '%s' "$http_out" | tail -n1)
+    body=$(printf '%s' "$http_out" | head -n -1)
+    if [ "$status" = "200" ] && echo "$body" | grep -qi "siebui-login-body"; then
+        break
+    fi
+    elapsed=$(( $(date +%s) - om_wait_start ))
+    mins=$(( elapsed / 60 ))
+    secs=$(( elapsed % 60 ))
+    echo "    [$(date '+%H:%M:%S')] (+${mins}m${secs}s) HTTP ${status} — OMs still initialising..."
+    if [ "$om_warned" -eq 0 ] && [ "$elapsed" -gt 600 ]; then
+        echo "    WARNING: OMs still not ready after 10 min — expected 3-5 min."
+        echo "    Check if Siebel Server is still alive:"
+        echo "      docker compose exec mde bash -c 'ps aux | grep siebsrvr | grep -v grep'"
+        om_warned=1
+    fi
     sleep 15
 done
-echo "    Object managers ready."
+echo "    [$(date '+%H:%M:%S')] Object managers ready."
 
 echo "==> Triggering Web Tools Object Manager initialisation in background (10-20 min)"
 curl -sk --max-time 1200 \
