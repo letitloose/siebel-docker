@@ -28,6 +28,11 @@ until docker compose exec -T oracle19c bash -c \
 done
 echo "    [$(date '+%H:%M:%S')] Database ready."
 
+echo "==> Clearing Oracle archive logs"
+docker compose exec -T oracle19c bash -c \
+    "rm -rf /opt/oracle/oradata/ORCLCDB/archive_logs/ 2>/dev/null || true"
+echo "    Done."
+
 echo "==> Clearing operational logs and stale IPC state"
 docker compose exec -T mde bash -c '
     rm -f /siebel/mde/siebsrvr/log/*.log
