@@ -51,9 +51,14 @@ services:
       - "4443:${AI_REDIRECT_PORT:-6091}"
       - "${GW_REGISTRY_PORT:-2322}:${GW_REGISTRY_PORT:-2322}"
     volumes:
-      - ./siebel-volumes/MDE01:/persistent
       - ./siebel-volumes/SFS:/sfs
       - ${DATA_DIR:-./data}/webroot:/siebel/mde/applicationcontainer_external/siebelwebroot
+      # Operational log dirs surfaced to the host for sysadmin WinSCP access (siebel-volumes/MDE01/)
+      - ./siebel-volumes/MDE01/siebsrvr/log:/siebel/mde/siebsrvr/log
+      - ./siebel-volumes/MDE01/siebsrvr/enterprises/dev01/siebses1/log:/siebel/mde/siebsrvr/enterprises/dev01/siebses1/log
+      - ./siebel-volumes/MDE01/gtwysrvr/log:/siebel/mde/gtwysrvr/log
+      - ./siebel-volumes/MDE01/cloudgateway/logs:/siebel/mde/applicationcontainer_internal/logs
+      - ./siebel-volumes/MDE01/appinterface/logs:/siebel/mde/applicationcontainer_external/logs
     environment:
       sesServerName: MDE01
     depends_on:

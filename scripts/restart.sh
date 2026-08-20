@@ -15,8 +15,22 @@ MDE_URL="https://localhost:4443/siebel/v1.0"
 echo "==> Shutting down"
 ./scripts/stop.sh
 
+echo "==> Preparing host volume directories for sysadmin WinSCP access"
+# MDE01 may be root-owned from a previous Docker bind mount — sudo handles both cases.
+# 777 lets the container user (UID ${SIEBEL_UID}) write logs without needing a chown.
+sudo mkdir -p \
+    siebel-volumes/MDE01/siebsrvr/log \
+    siebel-volumes/MDE01/siebsrvr/enterprises/dev01/siebses1/log \
+    siebel-volumes/MDE01/gtwysrvr/log \
+    siebel-volumes/MDE01/cloudgateway/logs \
+    siebel-volumes/MDE01/appinterface/logs
+sudo chmod -R 777 siebel-volumes/MDE01/
+
 echo "==> Starting containers"
-docker compose start oracle19c mde
+# --no-recreate: starts stopped containers, creates new ones if they don't exist,
+# but NEVER wipes an existing container's writable layer — critical because
+# bootstrap-generated files (siebenv.sh, enterprises config) live there, not in the image.
+docker compose up -d --no-recreate oracle19c mde
 
 echo "==> Waiting for Oracle to be ready — expect 1-3 min"
 ora_start=$(date +%s)
