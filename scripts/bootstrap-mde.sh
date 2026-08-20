@@ -86,6 +86,16 @@ wait_for_deployed() {
     done
 }
 
+echo "==> Preparing host volume directories for sysadmin WinSCP access"
+sudo mkdir -p \
+    siebel-volumes/MDE01/siebsrvr/log \
+    siebel-volumes/MDE01/siebsrvr/enterprises/dev01/siebses1/log \
+    siebel-volumes/MDE01/gtwysrvr/log \
+    siebel-volumes/MDE01/cloudgateway/logs \
+    siebel-volumes/MDE01/appinterface/logs
+sudo chown -R "${SIEBEL_UID}:${SIEBEL_GID}" siebel-volumes/MDE01/
+sudo chmod -R 755 siebel-volumes/MDE01/
+
 echo "==> Recreating the mde container for a guaranteed clean starting state"
 docker compose up -d --force-recreate mde
 echo "==> Waiting for Siebel schema to be ready"

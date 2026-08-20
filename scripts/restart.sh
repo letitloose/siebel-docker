@@ -17,14 +17,15 @@ echo "==> Shutting down"
 
 echo "==> Preparing host volume directories for sysadmin WinSCP access"
 # MDE01 may be root-owned from a previous Docker bind mount — sudo handles both cases.
-# 777 lets the container user (UID ${SIEBEL_UID}) write logs without needing a chown.
+# chown to the container UID so the container process can write without needing world-write.
 sudo mkdir -p \
     siebel-volumes/MDE01/siebsrvr/log \
     siebel-volumes/MDE01/siebsrvr/enterprises/dev01/siebses1/log \
     siebel-volumes/MDE01/gtwysrvr/log \
     siebel-volumes/MDE01/cloudgateway/logs \
     siebel-volumes/MDE01/appinterface/logs
-sudo chmod -R 777 siebel-volumes/MDE01/
+sudo chown -R "${SIEBEL_UID}:${SIEBEL_GID}" siebel-volumes/MDE01/
+sudo chmod -R 755 siebel-volumes/MDE01/
 
 echo "==> Starting containers"
 # --no-recreate: starts stopped containers, creates new ones if they don't exist,
