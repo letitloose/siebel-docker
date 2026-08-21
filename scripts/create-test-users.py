@@ -80,7 +80,7 @@ def run_sql(db_container, sql, dry_run):
     cmd = ["docker", "exec", "-i", db_container, "bash", "-c",
            "export ORACLE_SID=ORCLCDB; sqlplus -s / as sysdba"]
     try:
-        r = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cmd, input=sql, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
         out = r.stdout + r.stderr
         # ORA-00955 / ORA-01920 = user already exists — idempotent
         already_exists = "ORA-00955" in out or "ORA-01920" in out
@@ -102,7 +102,7 @@ def query_sql(db_container, sql, dry_run):
     cmd = ["docker", "exec", "-i", db_container, "bash", "-c",
            "export ORACLE_SID=ORCLCDB; sqlplus -s / as sysdba"]
     try:
-        r = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=15)
+        r = subprocess.run(cmd, input=sql, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=15)
         return [l.strip() for l in r.stdout.splitlines()
                 if l.strip() and not l.strip().startswith('-') and l.strip() != 'no rows selected']
     except subprocess.TimeoutExpired:
