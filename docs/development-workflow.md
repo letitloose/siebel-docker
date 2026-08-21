@@ -8,9 +8,9 @@
 
 ## Why We Are Changing
 
-For 13 years, NYJC Siebel development has largely followed one pattern: developers commit changes directly into the development main branch. This was pragmatic when Integration Workspace creation was slow or unreliable, but it creates recurring problems that now have a direct solution.
+NYJC Siebel development has largely followed one pattern: developers commit changes directly into the development main branch. This was pragmatic when Integration Workspace creation was slow or unreliable, but it creates recurring problems that now have a direct solution.
 
-With Integration Workspace creation now completing in under a minute, the technical barrier to adopting a proper workspace-based workflow is gone. This document defines the model we are moving to, effective immediately following the current flatten and full publish.
+With Integration Workspace creation now working, the technical barrier to adopting a proper workspace-based workflow is gone. This document defines the model we are moving to.
 
 ### Current Problems vs Target State
 
@@ -134,7 +134,7 @@ Hotfixes are handled with a separate, short-lived hotfix IW (see above) and do n
 
 ## Transition Plan
 
-Six of the twelve developers are already using the IW model. The remaining six have been committing directly to main — primarily because IW creation was unreliable. With creation now taking under a minute, the technical barrier is gone.
+Six of the twelve developers are already using the IW model. The remaining six have been committing directly to main — primarily because IW creation was unreliable.
 
 | Step | Action |
 |---|---|
