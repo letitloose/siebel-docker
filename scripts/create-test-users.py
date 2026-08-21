@@ -1,38 +1,24 @@
 #!/usr/bin/env python3
 """
-create-test-users.py — Create Siebel test user accounts from a YAML definition.
+create-test-users.py — Create Oracle DB accounts for existing Siebel dev test users.
 
-Phase 1 (Oracle DB):   CREATE USER with SSE_ROLE via sqlplus in the DB container.
-Phase 2 (Siebel REST): Create Employee record, assign Position, assign Responsibilities.
+The Siebel schema import brings all employee records (S_USER, S_CONTACT, S_PARTY)
+with their positions, responsibilities, and profiles already populated. All that's
+needed to activate a test user is an Oracle DB account.
 
 Usage:
-    python3 scripts/create-test-users.py [--dry-run] [--skip-db] [--file PATH] [--env PATH]
+    python3 scripts/create-test-users.py [--dry-run] [--file PATH] [--env PATH]
 
 Options:
-    --dry-run    Print all actions without executing any of them.
-    --skip-db    Skip Oracle DB user creation (useful if DB user already exists).
-    --file PATH  Path to user YAML (default: scripts/test-users.yml).
-    --env PATH   Path to .env file (default: .env).
-
-Requires: pip3 install pyyaml
-
-REST API notes:
-    The Siebel REST paths below follow Siebel 24.x standard Business Object/Component
-    naming. If a call fails with 404 or "invalid BO", check the exact BO/BC names in
-    your environment via:
-        curl -sk -u SADMIN:pwd https://host:4443/siebel/v1.0/data
+    --dry-run       Print all actions without executing any of them.
+    --skip-profile  Skip Oracle profile ALTER (if already applied once).
+    --file PATH     Path to user YAML (default: scripts/test-users.yml).
+    --env PATH      Path to .env file (default: .env).
 """
 
 import argparse
-import base64
-import json
-import os
 import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
-import ssl
 
 try:
     import yaml
@@ -67,16 +53,16 @@ def load_users(path):
 
     defaults = data.get('defaults', {})
     users = data.get('users', [])
-    # Merge defaults into each user (user-level keys take precedence)
     for u in users:
         for k, v in defaults.items():
             u.setdefault(k, v)
     return users
 
 
-# ── Oracle DB phase ───────────────────────────────────────────────────────────
+# ── Oracle DB helpers ─────────────────────────────────────────────────────────
 
 PROFILE_SQL = """\
+ALTER SESSION SET container = ORCLPDB1;
 ALTER SESSION SET "_ORACLE_SCRIPT"=TRUE;
 ALTER PROFILE DEFAULT LIMIT PASSWORD_VERIFY_FUNCTION NULL;
 ALTER PROFILE DEFAULT LIMIT PASSWORD_REUSE_MAX UNLIMITED;
@@ -88,7 +74,6 @@ EXIT;
 
 
 def run_sql(db_container, sql, dry_run):
-    """Run SQL in the DB container via docker exec sqlplus."""
     if dry_run:
         print(f"    [DRY-RUN] sqlplus:\n{sql}")
         return True
@@ -97,16 +82,45 @@ def run_sql(db_container, sql, dry_run):
     try:
         r = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=30)
         out = r.stdout + r.stderr
-        # ORA-00955 = object name already in use — treat as success (idempotent)
-        if "ORA-" in out and "ORA-00955" not in out:
+        # ORA-00955 / ORA-01920 = user already exists — idempotent
+        already_exists = "ORA-00955" in out or "ORA-01920" in out
+        if "ORA-" in out and not already_exists:
             print(f"    ERROR: {out.strip()}")
             return False
-        if "ORA-00955" in out:
+        if already_exists:
             print("    SKIP: Oracle user already exists")
         return True
     except subprocess.TimeoutExpired:
         print("    ERROR: sqlplus timed out")
         return False
+
+
+def query_sql(db_container, sql, dry_run):
+    """Run a SELECT and return stdout lines (excluding headers/blanks), or [] on dry run."""
+    if dry_run:
+        return ["DRY-RUN"]
+    cmd = ["docker", "exec", "-i", db_container, "bash", "-c",
+           "export ORACLE_SID=ORCLCDB; sqlplus -s / as sysdba"]
+    try:
+        r = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=15)
+        return [l.strip() for l in r.stdout.splitlines()
+                if l.strip() and not l.strip().startswith('-') and l.strip() != 'no rows selected']
+    except subprocess.TimeoutExpired:
+        return []
+
+
+def siebel_user_exists(db_container, user_id, dry_run):
+    """Return True if user_id exists in SIEBEL.S_USER in ORCLPDB1."""
+    sql = f"""\
+ALTER SESSION SET container = ORCLPDB1;
+SELECT COUNT(*) FROM SIEBEL.S_USER WHERE LOGIN = '{user_id}';
+EXIT;
+"""
+    lines = query_sql(db_container, sql, dry_run)
+    for line in lines:
+        if line.isdigit():
+            return int(line) > 0
+    return dry_run  # dry-run: assume exists
 
 
 def apply_profile_settings(db_container, dry_run):
@@ -115,12 +129,13 @@ def apply_profile_settings(db_container, dry_run):
 
 
 def create_db_user(user, db_container, dry_run):
-    uid = user['user_id']
-    ts  = user.get('tablespace', 'SIEBEL_DATA')
-    tmp = user.get('temp_tablespace', 'TEMP')
+    uid  = user['user_id']
+    ts   = user.get('tablespace', 'SIEBEL_DATA')
+    tmp  = user.get('temp_tablespace', 'TEMP')
     role = user.get('oracle_role', 'SSE_ROLE')
 
     sql = f"""\
+ALTER SESSION SET container = ORCLPDB1;
 ALTER SESSION SET "_ORACLE_SCRIPT"=TRUE;
 CREATE USER {uid} IDENTIFIED BY {uid}
     DEFAULT TABLESPACE {ts}
@@ -133,164 +148,32 @@ EXIT;
     return run_sql(db_container, sql, dry_run)
 
 
-# ── Siebel REST client ────────────────────────────────────────────────────────
-
-class SiebelClient:
-    def __init__(self, base_url, username, password, dry_run=False):
-        self.base = base_url.rstrip('/')
-        self.dry_run = dry_run
-        token = base64.b64encode(f"{username}:{password}".encode()).decode()
-        self.headers = {
-            "Authorization": f"Basic {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-        self.ctx = ssl.create_default_context()
-        self.ctx.check_hostname = False
-        self.ctx.verify_mode = ssl.CERT_NONE
-
-    def _get(self, path, params=None):
-        url = self.base + path
-        if params:
-            url += "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers=self.headers)
-        with urllib.request.urlopen(req, context=self.ctx, timeout=30) as r:
-            return json.loads(r.read())
-
-    def _post(self, path, payload):
-        if self.dry_run:
-            print(f"    [DRY-RUN] POST {path}")
-            print(f"    {json.dumps(payload)}")
-            return {"Id": "DRY-RUN"}
-        url = self.base + path
-        data = json.dumps(payload).encode()
-        req = urllib.request.Request(url, data=data, headers=self.headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, context=self.ctx, timeout=30) as r:
-                return json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"POST {path} → HTTP {e.code}: {e.read().decode()}")
-
-    # ── Lookup helpers ────────────────────────────────────────────────────────
-
-    def find_employee(self, login):
-        """Return existing employee dict or None."""
-        if self.dry_run:
-            return None
-        resp = self._get("/data/User/Employee", {
-            "searchspec": f'[Login]="{login}"',
-            "fields": "Id,Login",
-        })
-        items = resp.get("items", [])
-        return items[0] if items else None
-
-    def find_row_id(self, bo, bc, name_field, name_value):
-        """Generic lookup: return Id of first match or None."""
-        if self.dry_run:
-            return f"DRY-RUN-{bc}-ID"
-        resp = self._get(f"/data/{bo}/{bc}", {
-            "searchspec": f'[{name_field}]="{name_value}"',
-            "fields": f"Id,{name_field}",
-        })
-        items = resp.get("items", [])
-        return items[0]["Id"] if items else None
-
-    # ── Employee operations ───────────────────────────────────────────────────
-
-    def create_employee(self, user):
-        payload = {
-            "Login": user["user_id"],
-            "First Name": user["first_name"],
-            "Last Name": user["last_name"],
-            "Employee Status": "Active",
-        }
-        resp = self._post("/data/User/Employee", payload)
-        return resp.get("Id", resp.get("id", ""))
-
-    def assign_position(self, emp_id, position_name):
-        pos_id = self.find_row_id("Position", "Position", "Name", position_name)
-        if not pos_id:
-            raise RuntimeError(f"Position not found: '{position_name}' — verify name matches Siebel exactly")
-        # Child BC under Employee for position assignment
-        # If this path fails, check your BO/BC names:
-        #   curl -sk -u SADMIN:pwd https://host:4443/siebel/v1.0/data/User/Employee/{emp_id}
-        self._post(f"/data/User/Employee/{emp_id}/Employee Position", {
-            "Position Id": pos_id,
-            "Primary": "Y",
-        })
-
-    def assign_responsibility(self, emp_id, resp_name):
-        resp_id = self.find_row_id("Responsibility", "Responsibility", "Name", resp_name)
-        if not resp_id:
-            raise RuntimeError(f"Responsibility not found: '{resp_name}' — verify name matches Siebel exactly")
-        self._post(f"/data/User/Employee/{emp_id}/Employee Responsibilities", {
-            "Responsibility Id": resp_id,
-        })
-
-
 # ── Per-user orchestration ────────────────────────────────────────────────────
 
-def process_user(user, client, db_container, skip_db, dry_run):
-    uid = user['user_id']
+def process_user(user, db_container, dry_run):
+    uid   = user['user_id']
+    notes = user.get('notes', '')
     print(f"\n{'─' * 55}")
-    print(f"  {uid}  |  {user.get('position', '')}  |  mirror: {user.get('mirror', '')}")
+    print(f"  {uid}" + (f"  —  {notes}" if notes else ""))
     print(f"{'─' * 55}")
 
-    # Phase 1: Oracle DB
-    if not skip_db:
-        ok = create_db_user(user, db_container, dry_run)
-        if not ok:
-            print(f"  FAILED at DB phase — skipping Siebel steps")
-            return False
-
-    # Phase 2: Siebel Employee
-    try:
-        existing = client.find_employee(uid)
-        if existing:
-            emp_id = existing["Id"]
-            print(f"  [Siebel] Employee {uid} already exists (Id={emp_id}) — skipping create")
-        else:
-            print(f"  [Siebel] Creating employee record")
-            emp_id = client.create_employee(user)
-            print(f"  [Siebel] Created (Id={emp_id})")
-
-        position = user.get('position', '').strip()
-        if position:
-            print(f"  [Siebel] Assigning position: {position}")
-            client.assign_position(emp_id, position)
-
-        responsibilities = [r.strip() for r in user.get('responsibilities', []) if r.strip()]
-        print(f"  [Siebel] Assigning {len(responsibilities)} responsibilities")
-        failed_resps = []
-        for resp in responsibilities:
-            try:
-                client.assign_responsibility(emp_id, resp)
-                print(f"    ✓ {resp}")
-            except RuntimeError as e:
-                print(f"    ✗ {e}")
-                failed_resps.append(resp)
-
-        if failed_resps:
-            print(f"  WARNING: {len(failed_resps)} responsibility/ies not assigned (see above)")
-            return False
-
-        print(f"  ✓ {uid} complete")
-        return True
-
-    except RuntimeError as e:
-        print(f"  FAILED (Siebel): {e}")
+    # Verify this user exists as a Siebel employee in the schema
+    if not siebel_user_exists(db_container, uid, dry_run):
+        print(f"  ERROR: {uid} not found in SIEBEL.S_USER — "
+              "schema import may not include this user. Skipping.")
         return False
+
+    return create_db_user(user, db_container, dry_run)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description="Create Siebel test users")
-    parser.add_argument("--file",     default="scripts/test-users.yml", help="User definition YAML")
-    parser.add_argument("--env",      default=".env",                   help="Path to .env")
-    parser.add_argument("--dry-run",  action="store_true",              help="Print actions, no execution")
-    parser.add_argument("--skip-db",  action="store_true",              help="Skip Oracle DB user creation")
-    parser.add_argument("--skip-profile", action="store_true",          help="Skip Oracle profile ALTER (if already applied)")
+    parser = argparse.ArgumentParser(description="Create Oracle DB accounts for Siebel test users")
+    parser.add_argument("--file",         default="scripts/test-users.yml", help="User definition YAML")
+    parser.add_argument("--env",          default=".env",                   help="Path to .env")
+    parser.add_argument("--dry-run",      action="store_true",              help="Print actions, no execution")
+    parser.add_argument("--skip-profile", action="store_true",              help="Skip Oracle profile ALTER")
     args = parser.parse_args()
 
     if args.dry_run:
@@ -305,21 +188,15 @@ def main():
         sys.exit("No users defined in YAML.")
 
     db_container = env.get("DB_HOST", "db19sbl249")
-    ai_user      = env.get("AI_USERNAME", "SADMIN")
-    ai_pwd       = env.get("AI_USER_PWD", "")
-    siebel_url   = "https://localhost:4443/siebel/v1.0"
 
-    client = SiebelClient(siebel_url, ai_user, ai_pwd, dry_run=args.dry_run)
-
-    if not args.skip_db and not args.skip_profile:
+    if not args.skip_profile:
         apply_profile_settings(db_container, args.dry_run)
 
     results = {}
     for user in users:
         uid = user.get("user_id", "UNKNOWN")
-        results[uid] = process_user(user, client, db_container, args.skip_db, args.dry_run)
+        results[uid] = process_user(user, db_container, args.dry_run)
 
-    # Summary
     print(f"\n{'═' * 55}")
     print("SUMMARY")
     print(f"{'═' * 55}")

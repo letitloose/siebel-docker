@@ -1,8 +1,10 @@
-# Test user definitions for the Siebel dev environment.
-# Run: python3 scripts/create-test-users.py [--dry-run]
+# Test users to activate in the dev environment.
 #
-# Oracle defaults apply to all users unless overridden per-user.
-# Passwords are set to match the user_id (Siebel dev environment convention).
+# These users already exist as Siebel employees in the imported schema —
+# with their positions, responsibilities, and profiles pre-populated.
+# All that's needed is an Oracle DB account so they can log in.
+#
+# Run: python3 scripts/create-test-users.py [--dry-run]
 
 defaults:
   tablespace: SIEBEL_DATA
@@ -11,91 +13,23 @@ defaults:
 
 users:
 
-  - user_id: MRUINV1
-    first_name: MRUINV1
-    last_name: MRUINV1
-    position: Death Investigations HQ Sup 2
-    division: Death Investigations
-    mirror: JCSSWEET
-    responsibilities:
-      - NYJC InvSupervisor Edit Access
-      - Death Investigations - Supervising Investigator
-      - Inv Determination Accepted to Investigation
-      - Inv Determination Accepted to Investigation Comp
-      - Inv Determination Accepted to Linked
-      - Inv Pending OGC Review to Determination Accepted
-      - Inv Pending OGC Review to Investigation
-      - Inv Pending OGC Review to Linked
-      - Inv Pending Review to Pending OGC Review
-      - NYJC Case CPR Responsibility
-      - NYJC Case Evite Contact Responsibility
-      - NYJC Closed Case Updates Responsibility
-      - NYJC Contact Attachment Access
-      - NYJC Contact Verification Administration
-      - NYJC Correspondence Approval Privilege
-      - NYJC EVITE Case
-      - NYJC GoToMerge Write Responsibility
-      - NYJC Incident Details RO
-      - NYJC MRU Case Checklist Access
-      - NYJC Notable Responsibility - ReadOnly
-      - NYJC PQI Referral Responsibility
-      - NYJC Return Mail Case Updates Responsibility
-      - NYJC Service Recipient Verified Contact Update
-      - NYJC VPCR Base User
-      - NYJCInvToPendingReview
-      - NYJC_DOD_EDIT
-      - OGC Closure Report Read Only View
+  - user_id: INVSUP
+    notes: Supervising Investigator test account — 21 responsibilities
 
-  - user_id: MRUINV2
-    first_name: MRUINV2
-    last_name: MRUINV2
-    position: Death Investigations HQ Sup 3
-    division: Death Investigations
-    mirror: JCLFORTIN
-    responsibilities:
-      - NYJC InvSupervisor Edit Access
-      - Death Investigations - Supervising Investigator
-      - Inv Determination Accepted to Investigation
-      - Inv Determination Accepted to Investigation Comp
-      - Inv Determination Accepted to Linked
-      - Inv Pending OGC Review to Determination Accepted
-      - Inv Pending OGC Review to Investigation
-      - Inv Pending OGC Review to Linked
-      - Inv Pending Review to Pending OGC Review
-      - NYJC Case CPR Responsibility
-      - NYJC Case Evite Contact Responsibility
-      - NYJC Closed Case Updates Responsibility
-      - NYJC Contact Attachment Access
-      - NYJC Contact Verification Administration
-      - NYJC Correspondence Approval Privilege
-      - NYJC EVITE Case
-      - NYJC GoToMerge Write Responsibility
-      - NYJC Incident Details RO
-      - NYJC MRU Case Checklist Access
-      - NYJC Notable Responsibility - ReadOnly
-      - NYJC PQI Referral Responsibility
-      - NYJC Return Mail Case Updates Responsibility
-      - NYJC Service Recipient Verified Contact Update
-      - NYJC VPCR Base User
-      - NYJCInvToPendingReview
-      - NYJC_DOD_EDIT
-      - OGC Closure Report Read Only View
+  - user_id: INVNONCRIM
+    notes: Non-criminal Investigator test account — 13 responsibilities
 
-  - user_id: MRUINV3
-    first_name: MRUINV3
-    last_name: MRUINV3
-    position: Death Investigations HQ Non-Criminal Inv 1
-    division: Death Investigations
-    mirror: JCKMAGNUSEN
-    responsibilities:
-      - Death Investigations - Investigator
-      - NYJC Case CPR Responsibility
-      - NYJC Case Evite Contact Responsibility
-      - NYJC Contact Attachment Access
-      - NYJC EVITE Case
-      - NYJC Incident Details RO
-      - NYJC MRU Case Checklist Access
-      - NYJC Notable Responsibility - ReadOnly
-      - NYJC VPCR Base User
-      - NYJCInvToPendingReview
-      - OGC Closure Report Read Only View
+  - user_id: LGARWOOD
+    notes: Admin/developer account — 59 responsibilities
+
+  - user_id: JCKMAGNUSEN
+    notes: Death Investigations investigator — 2 responsibilities
+
+  - user_id: JCVPPS1
+    notes: VPCR user — 4 responsibilities
+
+  - user_id: JCVPPS2
+    notes: VPCR supervisor — 25 responsibilities
+
+  - user_id: JCVPPS3
+    notes: VPCR user — 18 responsibilities
