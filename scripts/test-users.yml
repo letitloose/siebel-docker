@@ -20,13 +20,13 @@ users:
   - user_id: LGARWOOD
     notes: Admin/developer account — 59 responsibilities
 
+  - user_id: JCSPEETA
+    notes: Sankar Peeta — 55 responsibilities
+
+  - user_id: MOHAMMFX
+    notes: Fakruddin Mohammed — 3 responsibilities
+
   - user_id: JCKMAGNUSEN
-    notes: Death Investigations investigator — 2 responsibilities
-
-  - user_id: SPEETA
-    notes: Death Investigations investigator — 2 responsibilities
-
-  - user_id: FMOHAMMED
     notes: Death Investigations investigator — 2 responsibilities
 
   # ── Investigators (INV*) ───────────────────────────────────────────────────
