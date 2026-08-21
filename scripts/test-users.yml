@@ -23,10 +23,10 @@ users:
   - user_id: JCKMAGNUSEN
     notes: Death Investigations investigator — 2 responsibilities
 
-    - user_id: SPEETA
+  - user_id: SPEETA
     notes: Death Investigations investigator — 2 responsibilities
 
-    - user_id: FMOHAMMED
+  - user_id: FMOHAMMED
     notes: Death Investigations investigator — 2 responsibilities
 
   # ── Investigators (INV*) ───────────────────────────────────────────────────
