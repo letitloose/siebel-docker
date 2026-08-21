@@ -1,6 +1,6 @@
 # Siebel Integration Workspace Development Model
 
-**Version:** 1.0  
+**Version:** 1.1  
 **Date:** August 2026  
 **Audience:** All Siebel Developers and Admins
 
@@ -17,9 +17,9 @@ With Integration Workspace creation now completing in under a minute, the techni
 | Current Problems | After This Change |
 |---|---|
 | Hotfixes are entangled with unreleased dev work | Hotfixes isolated from in-flight development |
-| No isolation between features in progress | Each sprint's changes staged in one IW |
+| No isolation between features in progress | Each release's changes staged in one IW |
 | Migrations carry unintended changes to SIT/UAT/Prod | Main always reflects what has been approved and tested |
-| No formal review gate before main | Tech leads gate all promotions to main |
+| No formal review gate before main | Release Captains gate all promotions to main |
 | 13 years of accumulated workspace debt | Clean baseline from flatten & full publish |
 
 ---
@@ -33,14 +33,14 @@ MAIN  (Level 1 — Trunk)
 │   The authoritative baseline. Always in a releasable state.
 │   Source for all migrations to SIT / UAT / Prod.
 │
-└── Integration Workspace  (Level 2 — e.g. sprint-2026-09)
-    │   One per sprint. Aggregates all developer workspaces.
+└── Integration Workspace  (Level 2 — e.g. release-2026-09)
+    │   One per release cycle. Aggregates all developer workspaces.
     │   Tested here before promotion to main.
-    │   Created and managed by a tech lead.
+    │   Created and managed by the Release Captain.
     │
     ├── Developer Workspace  (Level 3 — e.g. dev-jsmith-vcr-r45)
     │       One per developer per story.
-    │       Branched from the sprint IW.
+    │       Branched from the release IW.
     │       Submitted to the IW when work is complete.
     │
     └── Developer Workspace  (dev-alopez-sdmc-r48)
@@ -53,29 +53,29 @@ MAIN  (Level 1 — Trunk)
 
 Every piece of work — no matter how small — follows this path. There are no exceptions for minor changes.
 
-### Step 1 — Tech lead creates (or confirms) the sprint IW
+### Step 1 — Release Captain creates (or confirms) the release IW
 
-At the start of each sprint, a tech lead creates an Integration Workspace from current main, e.g. `sprint-2026-09`. This becomes the target for all developer work that sprint. If an IW already exists for the sprint, skip this step.
+At the start of each release cycle, the Release Captain creates an Integration Workspace from current main, e.g. `release-2026-09`. This becomes the target for all developer work that release. If an IW already exists for the current release, skip this step.
 
-### Step 2 — Developer creates a workspace from the sprint IW
+### Step 2 — Developer creates a workspace from the release IW
 
-Each developer creates their own workspace branching from the current sprint IW — **not from main**. Use a clear naming convention: `dev-[initials]-[story-id]`. One workspace per story is the target; avoid multi-story workspaces.
+Each developer creates their own workspace branching from the current release IW — **not from main**. Use a clear naming convention: `dev-[initials]-[story-id]`. One workspace per story is the target; avoid multi-story workspaces.
 
 ### Step 3 — Developer makes changes in their workspace
 
 All configuration changes — LOVs, object definitions, manifest entries, state models, runtime events — are made in Web Tools while connected to the developer's own workspace. Changes are visible only in that workspace until submitted.
 
-### Step 4 — Developer submits workspace into the sprint IW
+### Step 4 — Developer submits workspace into the release IW
 
-When the story is complete and tested, the developer submits their workspace to the sprint IW. Conflicts with another developer's work are resolved at this point, not later.
+When the story is complete and tested, the developer submits their workspace to the release IW. Conflicts with another developer's work are resolved at this point, not later.
 
 ### Step 5 — Team tests the Integration Workspace
 
-The sprint IW is tested end-to-end: regression and new feature verification. All stories in the sprint are tested together before anything is promoted to main.
+The release IW is tested end-to-end: regression and new feature verification. All stories in the release are tested together before anything is promoted to main.
 
-### Step 6 — Tech lead promotes IW to main
+### Step 6 — Release Captain promotes IW to main
 
-Only a designated tech lead can promote an Integration Workspace to main. This is the quality gate. Main is only updated with tested, approved changes.
+Only the Release Captain can promote an Integration Workspace to main. This is the quality gate. Main is only updated with tested, approved changes.
 
 ### Step 7 — Migrate and publish
 
@@ -85,24 +85,24 @@ With main updated, trigger the migration to SIT and then UAT/Prod via the migrat
 
 ## Hotfix Workflow
 
-This is the primary operational benefit of the new model. When production needs an urgent fix during an active sprint, the hotfix is completely isolated from in-flight development.
+This is the primary operational benefit of the new model. When production needs an urgent fix during an active release cycle, the hotfix is completely isolated from in-flight development.
 
 ### Hotfix Path
 
 1. Create a **hotfix IW** from current main (which mirrors what is in Prod)
 2. Developer creates a workspace from the hotfix IW and makes the fix
 3. Submit dev workspace → hotfix IW. Test the fix in isolation
-4. Tech lead promotes hotfix IW → main. Migrate immediately to Prod
-5. All active sprint IWs **sync from main** to pick up the hotfix
+4. Release Captain promotes hotfix IW → main. Migrate immediately to Prod
+5. All active release IWs **sync from main** to pick up the hotfix
 
 ### Why This Works
 
-- The sprint IW and all developer workspaces are untouched — the hotfix never enters them
-- Main stays clean because the hotfix IW contains only the fix, nothing from the active sprint
-- The migration tool only sends what is in main — no risk of accidental sprint work reaching Prod
+- The release IW and all developer workspaces are untouched — the hotfix never enters them
+- Main stays clean because the hotfix IW contains only the fix, nothing from the active release
+- The migration tool only sends what is in main — no risk of accidental release work reaching Prod
 - IW developers sync from main promptly so the fix is not accidentally reverted by a later promotion
 
-> **Critical:** After a hotfix is promoted to main, every active Integration Workspace must sync from main before their next promotion. This prevents the hotfix from being overwritten when sprint work is eventually promoted.
+> **Critical:** After a hotfix is promoted to main, every active Integration Workspace must sync from main before their next promotion. This prevents the hotfix from being overwritten when release work is eventually promoted.
 
 ---
 
@@ -110,24 +110,25 @@ This is the primary operational benefit of the new model. When production needs 
 
 | Role | Who | Responsibilities |
 |---|---|---|
-| **Main Gatekeeper** | 1–2 designated tech leads | The only people who promote IWs to main. Responsible for verifying the IW has been tested. |
-| **IW Owner** | Tech lead or senior developer | Creates and manages the sprint IW. Resolves conflicts when developer workspaces are submitted. Coordinates end-of-sprint testing. |
-| **Developer** | All Siebel developers | Creates their own workspace from the sprint IW. Makes changes only in their workspace. Submits to the IW when story is complete. Syncs from main promptly after hotfixes. |
-| **Migration Owner** | Tech lead | Runs migrations to SIT/UAT/Prod after main is updated. Runs post-migration automation scripts. Triggers full publish. |
+| **Release Captain** | 1–2 designated people per release | Creates and manages the release IW. The only people who promote IWs to main. Verify the IW is tested before promoting. Resolve conflicts when developer workspaces are submitted. Coordinate end-of-release testing. |
+| **Developer** | All Siebel developers | Creates their own workspace from the release IW. Makes changes only in their workspace. Submits to the IW when story is complete. Syncs from main promptly after hotfixes. |
+| **Migration Owner** | Release Captain | Runs migrations to SIT/UAT/Prod after main is updated. Runs post-migration automation scripts. Triggers full publish. |
 
 ---
 
 ## Integration Workspace Cadence
 
-With 12 active developers, the recommended approach is **one IW per sprint**.
+With a 2-month release cycle and 12 active developers, the recommended approach is **one IW per release**.
 
 | Cadence | Pros | Cons | Verdict |
 |---|---|---|---|
-| **One per sprint** | Predictable, matches team rhythm, clear promotion point | All sprint work must merge before promotion | ✅ Recommended |
-| One per story | Maximum isolation | Too many IWs to manage with 12 developers | Too granular |
-| One per release | Fewer IW operations | Conflicts pile up; harder to isolate mid-release | Too broad |
+| **One per release** | Matches the existing 2-month cycle, predictable promotion point, clear scope boundary | All release work must merge before promotion to main | ✅ Recommended |
+| One per story | Maximum isolation, easy to ship individual fixes | Too many IWs to manage with 12 developers | Too granular |
+| One per quarter | Fewer IW operations | Conflicts pile up significantly; much harder to isolate issues | Too broad |
 
-**Workspace lifespan rule:** Developer workspaces should live no longer than one sprint. If a story spans sprints, submit the completed portion into the current IW and open a new workspace for the continuation.
+Hotfixes are handled with a separate, short-lived hotfix IW (see above) and do not affect the release IW cadence.
+
+**Workspace lifespan rule:** Developer workspaces should be submitted or closed within the release cycle. Long-lived workspaces accumulate conflicts against main. If a story rolls over into the next release, submit the completed portion and open a new workspace against the new release IW.
 
 ---
 
@@ -138,8 +139,8 @@ Six of the twelve developers are already using the IW model. The remaining six h
 | Step | Action |
 |---|---|
 | **Cut-over point** | The flatten and full publish in progress is the natural hard cut-over. Once it completes, no developer commits directly to main — no exceptions. |
-| **First IW** | Immediately after flatten completes, a tech lead creates the first sprint IW so there is always a valid target. |
-| **Enforcement** | Tech leads control main promotions — only approved IWs can reach main. Direct-to-main changes bypass the IW and become immediately visible. Address these promptly. |
+| **First IW** | Immediately after flatten completes, the Release Captain creates the first release IW so there is always a valid target. |
+| **Enforcement** | Release Captains control main promotions — only approved IWs can reach main. Direct-to-main changes bypass the IW and become immediately visible. Address these promptly. |
 | **Audit trail** | Siebel records who made changes and in which workspace. When unexpected changes appear in a migration, the source is identifiable. |
 
 ---
@@ -149,8 +150,8 @@ Six of the twelve developers are already using the IW model. The remaining six h
 | Rule | Rationale |
 |---|---|
 | **Nothing goes directly to main** | Main is always a tested, promotable state. Direct commits bypass the quality gate and reintroduce the hotfix isolation problem. |
-| **Always branch your workspace from the sprint IW, not from main** | Ensures dev work stays in the correct sprint scope and merges cleanly when submitted to the IW. |
+| **Always branch your workspace from the release IW, not from main** | Ensures dev work stays in the correct release scope and merges cleanly when submitted to the IW. |
 | **One workspace per story** | Multi-story workspaces cannot be partially submitted. If one story is blocked, the whole workspace is blocked. |
-| **Close workspaces within the sprint** | Stale open workspaces accumulate conflicts. Submit or discard before the sprint ends. |
+| **Close workspaces within the release cycle** | Stale open workspaces accumulate conflicts. Submit or discard before the release ends. |
 | **Sync from main after any hotfix** | Prevents the hotfix from being silently overwritten when your IW is eventually promoted to main. |
 | **All configuration changes go through the workspace** | LOVs, State Models, Runtime Events, Manifest entries — all must be created via Web Tools in a workspace, not through the admin UI directly. Direct admin changes bypass the repository and require manual runbook steps instead of migrating automatically. |
