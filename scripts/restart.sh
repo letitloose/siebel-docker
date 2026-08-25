@@ -63,6 +63,8 @@ docker compose exec -T mde bash -c '
     rm -f /siebel/mde/gtwysrvr/log/*.log 2>/dev/null || true
     rm -f /siebel/mde/siebsrvr/sys/osdf.*
     rm -f /siebel/mde/siebsrvr/mw/.mw/core_data/*/logs/*.log 2>/dev/null || true
+    ipcs -s | grep oracle | awk "{print \$2}" | xargs -r -I{} ipcrm -s {} 2>/dev/null || true
+    ipcs -m | grep oracle | awk "{print \$2}" | xargs -r -I{} ipcrm -m {} 2>/dev/null || true
 '
 echo "    Done."
 
