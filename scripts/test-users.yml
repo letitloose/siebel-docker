@@ -29,6 +29,20 @@ users:
   - user_id: JCKMAGNUSEN
     notes: Death Investigations investigator — 2 responsibilities
 
+  - user_id: SGUNNAM
+    notes: Sankar Peeta — 55 responsibilities
+
+  - user_id: DGANGASANI
+    notes: Fakruddin Mohammed — 3 responsibilities
+
+  - user_id: NAMSANSP
+    notes: Death Investigations investigator — 2 responsibilities
+
+  - user_id: SSASIDHARAN
+    notes: Sankar Peeta — 55 responsibilities
+
+  - user_id: KRISHNNX
+    notes: Fakruddin Mohammed — 3 responsibilities
   # ── Investigators (INV*) ───────────────────────────────────────────────────
   - user_id: INVSUP
     notes: Supervising Investigator — 21 responsibilities
