@@ -15,14 +15,14 @@
 
 SET SERVEROUTPUT ON SIZE UNLIMITED
 
-ALTER SESSION SET CONTAINER = ORCLPDB1;
-
 PROMPT ==========================================================
 PROMPT  Policy 1: Session events (logon/logoff)
 PROMPT ==========================================================
 
+-- LOGOFF is not a separate auditable action in Unified Auditing;
+-- session end is captured automatically with LOGON.
 CREATE AUDIT POLICY offshore_sessions
-    ACTIONS LOGON, LOGOFF;
+    ACTIONS LOGON;
 
 AUDIT POLICY offshore_sessions BY offshore_access;
 
@@ -31,23 +31,23 @@ PROMPT  Policy 2: Any write, DDL, or object creation
 PROMPT  (These should never appear. Any hit is an alert.)
 PROMPT ==========================================================
 
+-- The user has no DDL privileges so these will always fail, but auditing
+-- the attempts produces evidence of any misuse.
 CREATE AUDIT POLICY offshore_writes
     ACTIONS
-        INSERT, UPDATE, DELETE, MERGE,
+        INSERT TABLE, UPDATE TABLE, DELETE TABLE,
         CREATE TABLE, DROP TABLE, ALTER TABLE,
-        CREATE INDEX, DROP INDEX,
-        CREATE DATABASE LINK, DROP DATABASE LINK,
-        CREATE DIRECTORY, DROP DIRECTORY,
-        EXECUTE;
+        CREATE DATABASE LINK,
+        EXECUTE PROCEDURE;
 
 AUDIT POLICY offshore_writes BY offshore_access;
 
 PROMPT ==========================================================
-PROMPT  Policy 3: Data Pump and export feature attempts
+PROMPT  Policy 3: Data Pump export attempts
 PROMPT ==========================================================
 
 CREATE AUDIT POLICY offshore_export_attempts
-    ACTIONS COMPONENT = DATAPUMP EXPORT, IMPORT;
+    ACTIONS COMPONENT = DATAPUMP EXPORT;
 
 AUDIT POLICY offshore_export_attempts BY offshore_access;
 

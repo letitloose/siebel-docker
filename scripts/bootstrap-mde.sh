@@ -506,6 +506,38 @@ curl -sk --max-time 1200 \
     > /dev/null 2>&1 &
 echo "    Web Tools will be warm by the time you need it."
 
+if [ "${OFFSHORE_ACCESS:-false}" = "true" ]; then
+    echo "==> Offshore access setup (OFFSHORE_ACCESS=true)"
+
+    : "${OFFSHORE_OS_USER:?Set OFFSHORE_OS_USER in .env when OFFSHORE_ACCESS=true}"
+    : "${OFFSHORE_ACCOUNT_EXPIRY:?Set OFFSHORE_ACCOUNT_EXPIRY in .env when OFFSHORE_ACCESS=true}"
+    : "${OFFSHORE_DB_PWD:?Set OFFSHORE_DB_PWD in .env when OFFSHORE_ACCESS=true}"
+
+    echo "    Creating restricted Oracle account..."
+    sed "s|<STRONG_PASSWORD>|${OFFSHORE_DB_PWD}|g" \
+        "$(dirname "$0")/security/01-create-offshore-db-account.sql" | \
+        docker compose exec -T oracle \
+            sqlplus -s "sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba"
+
+    echo "    Configuring Oracle audit policies..."
+    docker compose exec -T oracle \
+        sqlplus -s "sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
+        < "$(dirname "$0")/security/02-configure-oracle-audit.sql"
+
+    echo "    Creating OS user '${OFFSHORE_OS_USER}' on this host..."
+    sudo bash "$(dirname "$0")/security/05-setup-docker-vm-user.sh" \
+        "${OFFSHORE_OS_USER}" "${OFFSHORE_ACCOUNT_EXPIRY}"
+
+    echo ""
+    echo "    Offshore setup complete."
+    echo "    Next steps:"
+    echo "      1. Add their SSH public key:"
+    echo "           sudo tee /home/${OFFSHORE_OS_USER}/.ssh/authorized_keys <<< '<key>'"
+    echo "      2. Apply bastion hardening: scripts/security/04-bastion-sshd-hardening.conf"
+    echo "      3. Immediately before granting access, create a restore point:"
+    echo "           sqlplus sys/...@//localhost:1521/ORCLPDB1 as sysdba @scripts/security/03-create-restore-point.sql"
+fi
+
 echo "==> Bootstrap complete. Siebel is ready:"
 echo "    https://localhost:4443/siebel/app/publicsector/${SIEBEL_PRIMARY_LANG}"
 echo "    https://localhost:4443/siebel/app/webtools/${SIEBEL_PRIMARY_LANG}"

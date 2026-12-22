@@ -11,8 +11,6 @@
 
 SET SERVEROUTPUT ON SIZE UNLIMITED
 
-ALTER SESSION SET CONTAINER = ORCLPDB1;
-
 PROMPT ==========================================================
 PROMPT  Creating offshore access profile
 PROMPT ==========================================================
