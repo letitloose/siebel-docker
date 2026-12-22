@@ -192,6 +192,57 @@ api POST /cloudgateway/GatewaySecurityProfile "{
   }
 }"
 
+echo "==> Importing CaseCenter TLS intermediates into Siebel keystore"
+# outboundeai uses siebelkeystore.jks as its TLS truststore for outbound HTTPS.
+# The JRE's 2016 cacerts bundle lacks the newer Sectigo intermediate CAs that sign
+# nyjc.casecenter.thomsonreuters.com, causing PKIX path building failures at runtime.
+# Fetch and import the chain now so the first outbound EAI call succeeds.
+docker compose exec -T mde bash << 'TRUSTIMPORT'
+KEYTOOL=/siebel/mde/jre/1.8.0/bin/keytool
+KS=/siebel/mde/applicationcontainer_internal/siebelcerts/siebelkeystore.jks
+KSPASS=thehardestpasswordintheworld
+
+openssl s_client -connect nyjc.casecenter.thomsonreuters.com:443 -showcerts \
+    </dev/null 2>/dev/null > /tmp/cc_chain.txt
+
+awk '
+  /-----BEGIN CERTIFICATE-----/ { n++; in_cert=1 }
+  in_cert { print > "/tmp/cc_cert_"n".pem" }
+  /-----END CERTIFICATE-----/ { in_cert=0 }
+' /tmp/cc_chain.txt
+
+for i in 2 3 4 5; do
+    f="/tmp/cc_cert_${i}.pem"
+    [ -f "$f" ] || continue
+    CN=$(openssl x509 -in "$f" -noout -subject 2>/dev/null \
+        | sed 's/.*CN *= *//;s/,.*//;s/[^A-Za-z0-9]/-/g' \
+        | tr '[:upper:]' '[:lower:]' | cut -c1-40)
+    ALIAS="casecenter-ca-${i}-${CN}"
+    $KEYTOOL -import -noprompt -alias "$ALIAS" -file "$f" \
+        -keystore "$KS" -storepass "$KSPASS" 2>&1 | grep -v 'already exists' || true
+    echo "    Imported: ${CN}"
+done
+echo "    Trust store updated."
+TRUSTIMPORT
+
+echo "==> Restarting internal Tomcat (security profile now configured + TLS trust updated)"
+# The internal Tomcat started before step 2 configured the security profile, which
+# causes SecurityManager to fail its DB auth test at first startup (ORA-01017).
+# Restarting here picks up the configured profile and the newly imported trust certs.
+docker compose exec -T mde bash -c "
+    cd /siebel/mde/applicationcontainer_internal/bin
+    ./shutdown.sh 2>/dev/null
+    sleep 8
+    ./startup.sh
+"
+echo "==> Waiting for management API after restart"
+until [ "$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' \
+    "${MDE_URL}/cginfo" --user "${AI_USERNAME}:${AI_USER_PWD}")" = "200" ]; do
+    echo "    [$(date '+%H:%M:%S')] Waiting..."
+    sleep 10
+done
+echo "    [$(date '+%H:%M:%S')] Management API ready after restart."
+
 echo "==> 3. Bootstrapping the Cloud Gateway registry"
 api POST /cloudgateway/bootstrapCG "{
   \"registryPort\": \"${GW_REGISTRY_PORT}\",
