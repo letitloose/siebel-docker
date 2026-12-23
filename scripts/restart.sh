@@ -3,7 +3,7 @@
 # artifacts (logs, stale IPC/state files), then starts everything fresh.
 #
 # Safe to run repeatedly — all steps are idempotent.
-# Never use docker compose down -v — destroys the Oracle data volume.
+# The database lives in ORACLE_DATA_DIR on the host, not in a Docker volume.
 export MSYS_NO_PATHCONV=1
 set -euo pipefail
 

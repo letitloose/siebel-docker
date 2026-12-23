@@ -47,7 +47,7 @@ Files needed:
 - `oracle-instantclient19.31-basic-19.31.0.0.0-1.i386.rpm`
 - `oracle-instantclient19.31-sqlplus-19.31.0.0.0-1.i386.rpm`
 
-Place both files in `software/instantclient/`. If you are using shared storage, place them in `$SOFTWARE_DIR/instantclient/` instead — `start.sh` will symlink `./software` there automatically when `SOFTWARE_DIR` is set in `.env`.
+Place both files in `software/instantclient/`. If you are using shared storage, place them in `$SOFTWARE_DIR/instantclient/` instead and set `SOFTWARE_DIR` in `.env`; the image builds read from it directly.
 
 ### 4. Add the Siebel Enterprise Server installer
 
@@ -55,11 +55,9 @@ Extract your Siebel 24.9 installer zip into `software/Siebel_Enterprise_Server/`
 
 ### 5. Add the database dump
 
-```bash
-cp /path/to/your/export.dmp "${DATA_DIR:-./data}/dumps/"
-```
+Create a dump with `./scripts/export-db.sh` (see [docs/setup-from-db-export.md](docs/setup-from-db-export.md)) and place its files in `$DATA_DIR/dumps/` (default `./data/dumps/`).
 
-Set `DUMP_FILE` in `.env` (next step) to match the filename. Ownership on the dumps directory is set automatically by `start.sh`.
+Set `DUMP_FILE` in `.env` (step 7) to match, for example `dev_full_%U.dmp`. Ownership on the dumps directory is set automatically by `start.sh`.
 
 ### 6. Add the web assets
 
@@ -87,11 +85,11 @@ cp .env.example .env
 | Variable | What it is |
 |---|---|
 | `ORACLE_PWD` | Password for the Oracle SYS / SYSTEM accounts — set to anything |
-| `AI_USER_PWD` | Siebel SADMIN password — **must match the value stored in your DB dump** |
-| `SIEBEL_ANON_PWD` | Siebel GUESTCST (anonymous) password — **must match the value in your DB dump** |
+| `AI_USER_PWD` | Siebel SADMIN password. If the dump includes SADMIN with its password, this **must match it**; otherwise SADMIN is created with this value |
+| `SIEBEL_ANON_PWD` | Siebel GUESTCST (anonymous) password. Same rule as `AI_USER_PWD` |
 | `PKI_PWD` | SSL keystore password — set to anything secure |
 | `PKI_DOMAIN` | Your domain, e.g. `company.com` — used in TLS certificate SANs |
-| `DUMP_FILE` | Filename of your `.dmp` file in `$DATA_DIR/dumps/` |
+| `DUMP_FILE` | Dump filename in `$DATA_DIR/dumps/`, with `%U` for multi-file dumps |
 | `MDE_HOSTNAME` | Hostname for the MDE container, e.g. `dev01mde01` |
 | `SIEBEL_ENTERPRISE` | Name for the Siebel enterprise, e.g. `dev01` |
 
@@ -151,7 +149,7 @@ Login with `SADMIN` / (value of `AI_USER_PWD` in `.env`).
 |---|---|---|
 | `DATA_DIR` | `./data` | Root for runtime data — set to a shared mount on OCI/NFS. Subdirs `dumps/` and `webroot/` must exist under it |
 | `ORACLE_DATA_DIR` | `./oracle-data` | Directory for Oracle datafiles — on OCI point this at a dedicated Higher Performance block volume |
-| `SOFTWARE_DIR` | _(unset)_ | If set, `start.sh` symlinks `./software` here before building images — useful for shared storage with the installer RPMs and Siebel zip |
+| `SOFTWARE_DIR` | _(unset)_ | If set, the image builds read from here instead of `./software` — useful for shared storage with the installer RPMs and Siebel zip |
 | `IMPORT_PARALLEL` | `1` | Number of parallel workers for the schema import — set to number of OCPUs on OCI for faster imports |
 | `ORACLE_PWD` | — | Oracle SYS / SYSTEM password |
 | `DUMP_FILE` | — | Data Pump export filename (must be in `$DATA_DIR/dumps/`) |
@@ -215,6 +213,7 @@ Expected: `SIEBEL_VERSION=24.9.0.0.0`.
 
 | Situation | Command |
 |---|---|
+| Export a database to a dump | `./scripts/export-db.sh NAME` |
 | Fresh machine / first-time setup | `./scripts/start.sh` |
 | Nuke everything and rebuild from dump | `./scripts/reset.sh` |
 | Daily restart (already bootstrapped) | `./scripts/restart.sh` |
@@ -252,8 +251,8 @@ This starts the containers, waits for Oracle, starts the Siebel Tomcats, and tel
 
 ## Key operational notes
 
-- **Changing passwords after first start**: `AI_USER_PWD` and `SIEBEL_ANON_PWD` are rendered into the Oracle DB on first start by `01-setup.sh`. If you change them in `.env` afterwards, update the live DB with `ALTER USER SADMIN IDENTIFIED BY "...";` (and `GUESTCST` similarly), or drop the `oracle_data` volume and let the DB re-provision from scratch with `docker compose down -v`.
-- **Failed import**: If the container crashes mid-import, clear the Oracle data directory and start clean: `docker compose down && sudo rm -rf "${ORACLE_DATA_DIR:-./oracle-data}" && docker compose up -d oracle19c`.
+- **Changing passwords after first start**: `AI_USER_PWD` and `SIEBEL_ANON_PWD` are only applied when the database is created. If you change them in `.env` afterwards, also update the live database with `ALTER USER SADMIN IDENTIFIED BY "...";` (and `GUESTCST` similarly).
+- **Failed import**: run `./scripts/reset.sh` to wipe the database and start clean.
 - **Import log**: `data/dumps/impdp_siebel.log`. `ORA-01917` or `ORA-01919` (user or role does not exist) means grants were lost and bootstrap will fail. Verify with the SQL queries above.
 - **Re-bootstrapping**: The bootstrap script force-recreates the MDE container every run, wiping its internal gateway state. Running it again does a full reconfiguration from scratch.
 - **`ENABLE_ARCHIVELOG`** is hardcoded to `true` — required by Siebel.

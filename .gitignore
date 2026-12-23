@@ -1,5 +1,4 @@
-oracle_data
-oracle-data/
+oracle-data*/
 .env
 .vscode/
 data/dumps/*.dmp

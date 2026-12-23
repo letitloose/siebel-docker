@@ -37,85 +37,43 @@ Source DB (expdp FULL=Y)
 
 ### From a local Docker Oracle
 
-The `oracle19c` container must be running and healthy before you can export. If it isn't already up:
+With the `oracle19c` container running and healthy:
 
 ```bash
-docker compose up -d oracle19c
-docker compose ps oracle19c   # wait until STATUS shows (healthy)
+./scripts/export-db.sh dev_full
 ```
 
-Use a parfile to avoid shell quoting issues with the password (special characters like `#` break EZConnect parsing when passed through multiple shell layers):
-
-```bash
-docker compose exec -u oracle oracle19c bash << 'HEREDOC'
-source ~/.bash_profile
-cat > /tmp/expdp.par << 'EOF'
-USERID='sys/"YOUR_ORACLE_PWD"@//localhost:1521/ORCLPDB1 as sysdba'
-FULL=Y
-EXCLUDE=TABLESPACE
-DIRECTORY=siebel_dumps
-DUMPFILE=local_full_%U.dmp
-FILESIZE=5G
-LOGFILE=local_full_export.log
-PARALLEL=2
-EOF
-expdp parfile=/tmp/expdp.par
-HEREDOC
-```
-
-Replace `YOUR_ORACLE_PWD` with the value of `ORACLE_PWD` from your `.env`. The dump files appear in `./data/dumps/` as `local_full_01.dmp`, `local_full_02.dmp`, etc. (~6 minutes for a 21 GB dev database).
+This writes `dev_full_01.dmp`, `dev_full_02.dmp` and so on to `./data/dumps/` (about 6 minutes and 22 GB for the dev database). It refuses to overwrite an existing dump.
 
 ### From an OCI DBaaS (production)
 
-SSH to the DBaaS host (via bastion) and run expdp as a DBA user:
+Copy `scripts/export-db.sh` to the database host and run it there as the `oracle` user, with the environment set for the right database. It needs nothing else from this repo.
 
 ```bash
-expdp "'/ as sysdba'" \
-  FULL=Y \
-  EXCLUDE=TABLESPACE \
-  DIRECTORY=DATA_PUMP_DIR \
-  DUMPFILE=prod_full_%U.dmp \
-  FILESIZE=5G \
-  LOGFILE=prod_full_export.log \
-  PARALLEL=4
+./export-db.sh prod_full --pdb <PDB_NAME>
 ```
 
-Find where `DATA_PUMP_DIR` points:
-
-```sql
-SELECT directory_path FROM dba_directories WHERE directory_name = 'DATA_PUMP_DIR';
-```
+`--pdb` matters: a plain `expdp "/ as sysdba"` connects to the container root and exports the wrong database. The script stops if it is not connected to the PDB you named. The dump goes to the `DATA_PUMP_DIR` directory object; use `--dir` to choose another. The script prints the path and free space before it starts. Set `EXPORT_PARALLEL=4` to use more workers.
 
 **Do not copy the dump outside OCI.** Transfer it to the new OCI VM's block volume (see Part 2b).
 
 ---
 
-## Part 2a — Local: prepare the environment
+## Part 2a — Local: build from the dump
 
-The dump is already in `./data/dumps/`. Update `DUMP_FILE` in `.env` to use the `%U` wildcard so impdp discovers all files in the set:
-
-```
-DUMP_FILE=local_full_%U.dmp
-```
-
-Also comment out `ORACLE_SGA` and `ORACLE_PGA` in `.env` for now — a large SGA (e.g. 12G) causes a shared memory race condition inside DBCA during first-start DB creation. Memory will be tuned after import via the bootstrap tuning script.
+Set `DUMP_FILE` in `.env`, using `%U` so every file in the set is found:
 
 ```
-# ORACLE_SGA=12G
-# ORACLE_PGA=4G
+DUMP_FILE=dev_full_%U.dmp
 ```
 
-Wipe the Oracle data directory and recreate it with the correct permissions, then bring Oracle up:
+Then, from a regular terminal:
 
 ```bash
-docker compose down oracle19c
-sudo rm -rf ./oracle-data/
-mkdir ./oracle-data/
-chmod 777 ./oracle-data/      # Oracle container user (uid 54321) needs write access
-docker compose up -d oracle19c
+./scripts/reset.sh
 ```
 
-> **Why `chmod 777`**: the `oracle-data/` directory is a bind mount. After `mkdir` it's owned by your OS user; the Oracle container runs as uid 54321 and can't write to it without this step. Oracle will reset the ownership once it creates its files.
+This **deletes the current database**, imports the dump and runs bootstrap. On a machine with no database yet, use `./scripts/start.sh` instead.
 
 ---
 
@@ -125,50 +83,37 @@ On the DBaaS host, scp the dump files directly to the new VM's block volume. Eve
 
 ```bash
 # From the DBaaS host
-scp /path/to/DATA_PUMP_DIR/prod_full_*.dmp opc@<new-vm-private-ip>:/mnt/siebel/data/dumps/
+scp <path printed by export-db.sh>/prod_full_*.dmp opc@<new-vm-private-ip>:/mnt/siebel/data/dumps/
 ```
 
-Then on the new VM set `DUMP_FILE` in `.env` as above.
+Then on the new VM set `DUMP_FILE=prod_full_%U.dmp` in `.env` and run `./scripts/start.sh`.
 
 For OCI infrastructure setup (block volumes, compute instance, Docker install) see [oci-setup.md](oci-setup.md).
 
 ---
 
-## Part 3 — Start Oracle and run the import
+## Part 3 — What the build does
 
-Oracle is already up from Part 2a. Watch progress:
+`start.sh` builds the images, creates the database, imports the dump and runs bootstrap. Watch the import with:
 
 ```bash
 docker compose logs -f oracle19c
 ```
 
-On a fresh volume the init scripts run automatically:
+On a new database these setup scripts run in order:
 
-1. `01-setup.sh` — creates the directory object and tablespaces (`SIEBEL_DATA`, `SIEBEL_INDEX`, `SIEBEL_CLONE_DATA`)
-2. `02-create-missing-accounts.sh` — creates users and roles the dump references but does not define
-3. `02-import.sh` — runs the full import, remapping `SIEBEL_DATA_JCBAUSHEMA` and `SIEBEL_ETL_DATA` to `SIEBEL_DATA`
+1. `01-setup.sh` creates the directory object and tablespaces (`SIEBEL_DATA`, `SIEBEL_INDEX`, `SIEBEL_CLONE_DATA`)
+2. `02-create-missing-accounts.sh` creates users and roles the dump references but does not define
+3. `02-import.sh` runs the full import, remapping `SIEBEL_DATA_JCBAUSHEMA` and `SIEBEL_ETL_DATA` to `SIEBEL_DATA`, then checks the log
+4. `03-post-import.sh` switches `ON COMMIT` materialized views to `ON DEMAND`
 
-`ORA-01917` or `ORA-01919` (user or role does not exist) in `impdp_siebel.log` means grants were lost and bootstrap will fail.
+If the import lost grants, users, objects or table data, bootstrap stops before configuring Siebel and lists what was lost. It also stops if `SADMIN` or `GUESTCST` cannot log in with the passwords in `.env` and read the Siebel tables.
 
-Expected time: ~2 hours for a ~7 GB dump with `IMPORT_PARALLEL=4`. Watch for the line:
-
-```
-Job "SYS"."SYS_IMPORT_FULL_01" successfully completed
-```
+See [bootstrap.md](bootstrap.md) for what bootstrap configures.
 
 ---
 
-## Part 4 — Run bootstrap
-
-```bash
-bash scripts/bootstrap-mde.sh
-```
-
-This configures Siebel Server, the Cloud Gateway, and Application Interface. See [bootstrap.md](bootstrap.md) for details.
-
----
-
-## Part 5 — Optional: offshore access setup
+## Part 4 — Optional: offshore access setup
 
 If this environment needs to be accessible to an offshore resource, set these variables in `.env` before running bootstrap:
 
@@ -185,34 +130,32 @@ Bootstrap will then run the offshore setup scripts automatically:
 - `scripts/security/02-configure-oracle-audit.sql` — Oracle Unified Auditing (logins, writes, Data Pump exports, SELECT on sensitive tables)
 - `scripts/security/05-setup-docker-vm-user.sh` — creates a named OS user with SSH-key-only auth, no docker/sudo, hard account expiry
 
-After bootstrap, take a Docker snapshot as a restore point before handing over credentials:
+Before handing over credentials, take a restore point by copying the database files with everything stopped. `docker commit` does **not** work for this: the database is in `ORACLE_DATA_DIR` on the host, not in the container.
 
 ```bash
-docker commit oracle oracle-snapshot-before-offshore
+./scripts/stop.sh
+sudo cp -a ./oracle-data ./oracle-data-before-offshore   # needs as much free space as the database uses
+./scripts/restart.sh
 ```
 
-To roll back to this snapshot:
+To roll back:
 
 ```bash
-docker compose stop oracle
-docker tag oracle oracle-backup-$(date +%Y%m%d)   # keep the current state if needed
-docker tag oracle-snapshot-before-offshore oracle
-docker compose start oracle
+./scripts/stop.sh
+sudo mv ./oracle-data ./oracle-data-replaced
+sudo cp -a ./oracle-data-before-offshore ./oracle-data
+./scripts/restart.sh
 ```
 
-The manual restore point script (`scripts/security/03-create-restore-point.sql`) is an alternative if Oracle Flashback logging is enabled, but Docker commit is more reliable in a containerised environment.
+Use your own path if `ORACLE_DATA_DIR` is set in `.env`. On OCI, a block volume backup of the Oracle data volume, taken while the containers are stopped, does the same job.
 
 ---
 
 ## Troubleshooting
 
-**Import fails with `ORA-39083: Object type USER failed to create`**
+**Bootstrap says the import lost data or grants**
 
-The dump contains users that already exist (e.g. from a previous partial import). Drop the Oracle data volume and retry:
-
-```bash
-docker compose down oracle && docker volume rm siebel-docker_oracle-data
-```
+Read the listed errors and `impdp_siebel.log` in the dumps directory, fix the cause, then run `./scripts/reset.sh`.
 
 **Import fails with `ORA-01658: unable to create INITIAL extent for segment`**
 

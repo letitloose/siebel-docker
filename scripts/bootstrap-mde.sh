@@ -23,12 +23,8 @@ MDE_URL="https://localhost:4443/siebel/v1.0"
 AUTH="${AI_USERNAME}:${AI_USER_PWD}"
 CURL_MAX_TIME=120
 
-# These map to database users created by 01-setup.sql.template. Their
-# passwords are configurable (AI_USER_PWD/SIEBEL_ANON_PWD in .env, also
-# used to render that SQL template), but the usernames themselves are
-# fixed Siebel conventions with no independent configurability — changing
-# them here wouldn't rename the corresponding DB user, so they're kept
-# as constants rather than .env variables.
+# Fixed Siebel account names. Their passwords come from .env, but renaming them
+# here would not rename the database users, so they are not configurable.
 SIEBEL_TABLEOWNER=SIEBEL
 SIEBEL_ANON_USER=GUESTCST
 # Expected number of '. . imported' lines in the impdp log for Siebel 24.9.
@@ -124,7 +120,16 @@ while true; do
         "echo \"SELECT count(*) FROM dba_datapump_jobs WHERE operation='IMPORT' AND state='EXECUTING';\" | timeout 30 sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
         2>/dev/null | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$' && echo yes || echo no)
 
-    if [ "$schema_ready" = "yes" ] && [ "$import_running" = "no" ]; then
+    # The setup scripts keep working after the Data Pump job ends.
+    setup_running=$(docker compose exec -T oracle19c bash -c \
+        'grep -lsa "runUserScript[s].sh" /proc/[0-9]*/cmdline' 2>/dev/null | grep -q . && echo yes || echo no)
+
+    if [ "$schema_ready" = "yes" ] && [ "$import_running" = "no" ] && [ "$setup_running" = "no" ]; then
+        break
+    fi
+
+    if [ "$setup_running" = "no" ] && [ "$import_running" = "no" ] \
+        && docker compose exec -T oracle19c test -s /opt/oracle/oradata/import_problems.txt 2>/dev/null; then
         break
     fi
 
@@ -145,18 +150,27 @@ while true; do
     fi
     sleep "$db_poll_interval"
 done
-echo "    [$(date '+%H:%M:%S')] Siebel schema ready."
-
-echo "==> Marking hot config tables as CACHE (one-time DDL, persists in DB)"
-docker compose exec -T oracle19c \
-    sqlplus -s sys/"${ORACLE_PWD}"@//localhost:1521/ORCLPDB1 as sysdba << SQL
-ALTER TABLE siebel.s_app_ver  CACHE;
-ALTER TABLE siebel.s_sys_pref CACHE;
-ALTER TABLE siebel.s_resp     CACHE;
-ALTER TABLE siebel.s_user     CACHE;
-ALTER TABLE siebel.s_postn    CACHE;
-EXIT;
-SQL
+echo "==> Checking the import before configuring Siebel"
+if docker compose exec -T oracle19c test -s /opt/oracle/oradata/import_problems.txt; then
+    echo "ERROR: the import lost data or grants:" >&2
+    docker compose exec -T oracle19c cat /opt/oracle/oradata/import_problems.txt >&2
+    echo "Fix the cause and run scripts/reset.sh. Log: impdp_siebel.log in the dumps directory." >&2
+    exit 1
+fi
+check_login() {
+    printf 'SELECT count(*) FROM siebel.s_user;\n' | docker compose exec -T -e LOGIN_PWD="$2" oracle19c bash -c \
+        "timeout 60 sqlplus -s -L \"$1/\\\"\$LOGIN_PWD\\\"@//localhost:1521/ORCLPDB1\"" 2>&1 || true
+}
+for account in "${AI_USERNAME}:AI_USER_PWD" "${SIEBEL_ANON_USER}:SIEBEL_ANON_PWD"; do
+    user=${account%%:*} pwd_var=${account##*:}
+    result=$(check_login "$user" "${!pwd_var}")
+    if ! echo "$result" | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$'; then
+        echo "ERROR: ${user} cannot log in with ${pwd_var} from .env and read the Siebel tables:" >&2
+        echo "$result" | grep -E 'ORA-|SP2-' | head -3 >&2
+        exit 1
+    fi
+done
+echo "    Import is complete; ${AI_USERNAME} and ${SIEBEL_ANON_USER} can read the Siebel tables."
 
 echo "==> Starting internal Tomcat (Cloud Gateway)"
 docker compose exec -T --workdir /config mde bash ./start_ai_internal.sh

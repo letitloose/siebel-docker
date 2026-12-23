@@ -36,7 +36,10 @@ echo "==> Stopping and removing all containers (clears MDE bootstrap state)"
 docker compose down
 
 echo "==> Wiping Oracle data directory: ${ORACLE_DATA}"
-sudo rm -rf "${ORACLE_DATA}"
+# Empty the directory rather than remove it: on OCI it is a mount point.
+if [ -d "${ORACLE_DATA}" ]; then
+    sudo find "${ORACLE_DATA}" -mindepth 1 -delete
+fi
 
 echo "==> Done. Starting fresh environment..."
 echo ""

@@ -26,9 +26,8 @@ ORDER BY TIME DESC;
 PROMPT
 PROMPT Restore point created.
 PROMPT
-PROMPT Also take a manual Docker volume snapshot before access starts:
-PROMPT   docker commit oracle oracle-snapshot-before-offshore
-PROMPT   -- or -- snapshot the OCI block volume via the OCI Console.
+PROMPT Also copy the database files with the containers stopped, or back up the
+PROMPT OCI block volume. See docs/setup-from-db-export.md, Part 4.
 PROMPT
 PROMPT To flash back if needed (run as SYSDBA from the CDB root):
 PROMPT   SHUTDOWN ABORT;

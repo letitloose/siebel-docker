@@ -49,7 +49,8 @@ CREATE OR REPLACE PROCEDURE sys.tmp_create_account(p_type VARCHAR2, p_name VARCH
 BEGIN
     SELECT (SELECT COUNT(*) FROM dba_users WHERE username = p_name)
          + (SELECT COUNT(*) FROM dba_roles WHERE role = p_name) INTO n FROM dual;
-    IF n > 0 OR p_name = 'PUBLIC' THEN RETURN; END IF;
+    -- C## accounts belong to the container root and cannot be created in a PDB.
+    IF n > 0 OR p_name = 'PUBLIC' OR p_name LIKE 'C##%' THEN RETURN; END IF;
     IF p_type = 'ROLE' THEN
         EXECUTE IMMEDIATE 'CREATE ROLE "' || p_name || '"';
     ELSE
@@ -88,4 +89,9 @@ SQL
     fi
 )
 
-create_missing_accounts
+# bootstrap-mde.sh refuses to continue while this file exists. It lives with the
+# datafiles so it disappears when the database is wiped.
+IMPORT_PROBLEMS=/opt/oracle/oradata/import_problems.txt
+rm -f "$IMPORT_PROBLEMS"
+
+create_missing_accounts || echo "Could not create the accounts missing from the dump" > "$IMPORT_PROBLEMS"

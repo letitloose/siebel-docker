@@ -1,8 +1,7 @@
 #!/bin/bash
 # Sets Oracle SGA and PGA sizes before the schema import.
 # Only activates when ORACLE_SGA or ORACLE_PGA are set in the environment.
-# Without tuning, Oracle defaults to ~1.5 GB SGA regardless of available RAM,
-# which causes slow query performance at runtime.
+# Otherwise Oracle keeps the size it chose at creation, about 40% of RAM.
 #
 # SGA_MAX_SIZE requires a restart to take effect, so this script briefly
 # shuts Oracle down and brings it back up before the import begins.

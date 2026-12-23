@@ -9,14 +9,14 @@ Running siebel-docker on an OCI compute instance, with large files (dump, softwa
 ```
 Block Volume (/mnt/siebel)
 ├── data/
-│   ├── dumps/        ← DB dump files (~7 GB)
+│   ├── dumps/        ← DB dump files (~22 GB for dev)
 │   └── webroot/      ← Siebel web assets
 └── software/
     ├── instantclient/ ← Oracle RPMs
     └── Siebel_Enterprise_Server/ ← Installer
 ```
 
-The Block Volume holds only the large static files. The Oracle data volume (`oracle_data`) lives on the instance's local boot volume and is rebuilt from the dump on first run.
+The shared volume holds only the large static files. The Oracle datafiles live on a second block volume (`/mnt/oracle-data`) and are rebuilt from the dump on first run.
 
 ---
 
@@ -29,7 +29,7 @@ You need two block volumes. Create them both before creating the instance — th
 1. **Menu → Storage → Block Storage → Block Volumes → Create Block Volume**
 2. Name: `siebel-shared-data`
 3. **Availability Domain**: note which AD you choose
-4. **Size**: 100 GB (dumps ~7 GB + software ~15 GB + webroot + headroom)
+4. **Size**: 100 GB (dumps ~22 GB for dev + software ~15 GB + webroot + headroom). Size it from the real production dump
 5. **Performance**: Balanced — these are large sequential reads, random IOPS don't matter here
 6. Click **Create**
 
@@ -143,9 +143,6 @@ The Oracle data directory (`/mnt/oracle-data`) is owned by `start.sh` — it set
 From your **local machine**, SCP the files up to the mounted volume. This is a one-time operation — the files live on the Block Volume and persist across instance replacements.
 
 ```bash
-# DB dump(s)
-scp -i ~/.ssh/your_private_key /path/to/expdb_dev1_pdb1_2026-02-28.dmp opc@<instance-ip>:/mnt/siebel/data/dumps/
-
 # Web assets (zip — extract on the instance in the next step)
 scp -i ~/.ssh/your_private_key /path/to/siebelwebroot_Backup.zip opc@<instance-ip>:/mnt/siebel/data/webroot/
 
@@ -155,6 +152,8 @@ scp -i ~/.ssh/your_private_key oracle-instantclient19.31-*.rpm opc@<instance-ip>
 # Siebel Enterprise Server installer (directory)
 scp -i ~/.ssh/your_private_key -r /path/to/Siebel_Enterprise_Server opc@<instance-ip>:/mnt/siebel/software/
 ```
+
+**Database dump:** production data must stay in OCI, so never copy a production dump to your local machine. Send it straight from the database host to this instance over the private network, as described in [setup-from-db-export.md](setup-from-db-export.md).
 
 Extract the webroot zip on the instance:
 
@@ -237,19 +236,15 @@ AI_USER_PWD=...
 SIEBEL_ANON_PWD=...
 PKI_PWD=...
 PKI_DOMAIN=...
-DUMP_FILE=expdb_dev1_pdb1_2026-02-28.dmp
+DUMP_FILE=prod_full_%U.dmp
 MDE_HOSTNAME=...
 SIEBEL_ENTERPRISE=...
 
 # Set to the number of OCPUs on your instance to parallelise the schema import
 IMPORT_PARALLEL=4
-
-# Oracle memory tuning — strongly recommended on OCI.
-# Without these, Oracle defaults to ~1.5 GB SGA regardless of available RAM,
-# causing slow query performance. For a 32 GB instance these values work well.
-ORACLE_SGA=12G
-ORACLE_PGA=4G
 ```
+
+Oracle sizes its own memory when the database is created, using about 40% of the instance's RAM. Leave `ORACLE_SGA` and `ORACLE_PGA` unset unless you need to override that.
 
 ---
 
