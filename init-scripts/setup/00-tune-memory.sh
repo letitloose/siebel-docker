@@ -9,7 +9,7 @@
 
 if [ -z "${ORACLE_SGA:-}" ] && [ -z "${ORACLE_PGA:-}" ]; then
     echo "ORACLE_SGA/ORACLE_PGA not set — skipping memory tuning (Oracle defaults apply)"
-    exit 0
+    return 0
 fi
 
 SGA="${ORACLE_SGA:-12G}"

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Creates the Oracle directory object, tablespaces, and password profile
-# settings before the full PDB import runs. Users, roles and grants are
-# created by the import itself (from the dump's production password hashes).
+# settings before the full PDB import runs. Users and roles come from the dump;
+# 02-create-missing-accounts.sh fills in any the dump could not carry.
 
 TEMPLATE="$(dirname "${BASH_SOURCE[0]}")/01-setup.sql.template"
 

@@ -43,10 +43,6 @@ until docker compose exec -T oracle19c bash -c \
 done
 echo "    [$(date '+%H:%M:%S')] Database ready."
 
-echo "==> Creating Oracle DB accounts for test users (idempotent)"
-./scripts/create-test-users.sh
-echo "    Done."
-
 echo "==> Clearing Oracle archive logs"
 docker compose exec -T oracle19c bash -c \
     "rm -rf /opt/oracle/oradata/ORCLCDB/archive_logs/ 2>/dev/null || true"

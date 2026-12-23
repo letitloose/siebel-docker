@@ -12,6 +12,12 @@ cd "$(dirname "$0")/.."
 
 set -a; source .env; set +a
 
+# Prompt for sudo once, then keep it fresh so nothing blocks hours later.
+sudo -v
+while sleep 60 && kill -0 $$ 2>/dev/null && sudo -n -v 2>/dev/null; do :; done &
+SUDO_KEEPALIVE=$!
+trap 'kill $SUDO_KEEPALIVE 2>/dev/null || true' EXIT
+
 echo "==> Setting ownership on ${DATA_DIR:-./data}/dumps/ (Oracle process runs as uid 54321)"
 sudo chown -R 54321:54321 "${DATA_DIR:-./data}/dumps/"
 
@@ -23,10 +29,10 @@ echo "==> Setting ownership on siebel-volumes/ (Siebel containers run as uid ${S
 sudo chown -R "${SIEBEL_UID}:${SIEBEL_GID}" siebel-volumes/
 
 echo "==> 1/2  Building Oracle Instant Client base image"
-docker compose build instantclient
+docker compose build ${BUILD_NO_CACHE:+--no-cache} instantclient
 
 echo "==> 2/2  Building Siebel MDE (all-in-one Gateway + Server + AI)"
-docker compose build mde
+docker compose build ${BUILD_NO_CACHE:+--no-cache} mde
 
 echo "==> Starting Oracle database"
 echo "    First run: DB creation (~20 min) + schema import (~2 hrs)"

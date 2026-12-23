@@ -44,16 +44,20 @@ api() {
     local method=$1
     local path=$2
     local body=${3:-}
+    local args=(-sk --max-time "$CURL_MAX_TIME" -w '\n%{http_code}' -X "$method" --user "$AUTH")
+    [ -n "$body" ] && args+=(-H "Content-Type: application/json" -d "$body")
 
-    if [ -n "$body" ]; then
-        curl -sk --max-time "$CURL_MAX_TIME" -X "$method" "${MDE_URL}${path}" \
-            --user "$AUTH" \
-            -H "Content-Type: application/json" \
-            -d "$body"
-    else
-        curl -sk --max-time "$CURL_MAX_TIME" -X "$method" "${MDE_URL}${path}" --user "$AUTH"
+    local out code
+    out=$(curl "${args[@]}" "${MDE_URL}${path}") || true
+    code=${out##*$'\n'}
+    out=${out%$'\n'*}
+    echo "$out"
+    # The gateway can report a failure in the body of a 200 response.
+    if [[ ! "$code" =~ ^2 ]] || echo "$out" | grep -qE 'Validation Failed|"status"[[:space:]]*:[[:space:]]*"[^"]*Error'; then
+        echo "ERROR: ${method} ${path} failed (HTTP ${code}). Aborting." >&2
+        echo "Log: siebel-volumes/MDE01/cloudgateway/logs/cloudgateway.log" >&2
+        exit 1
     fi
-    echo
 }
 
 # Polls a deployment status endpoint until it reports "Deployed", giving
@@ -87,14 +91,21 @@ wait_for_deployed() {
 }
 
 echo "==> Preparing host volume directories for sysadmin WinSCP access"
-sudo mkdir -p \
-    siebel-volumes/MDE01/siebsrvr/log \
-    siebel-volumes/MDE01/siebsrvr/enterprises/dev01/siebses1/log \
-    siebel-volumes/MDE01/gtwysrvr/log \
-    siebel-volumes/MDE01/cloudgateway/logs \
+LOG_DIRS=(
+    siebel-volumes/MDE01/siebsrvr/log
+    siebel-volumes/MDE01/siebsrvr/enterprises/dev01/siebses1/log
+    siebel-volumes/MDE01/gtwysrvr/log
+    siebel-volumes/MDE01/cloudgateway/logs
     siebel-volumes/MDE01/appinterface/logs
-sudo chown -R "${SIEBEL_UID}:${SIEBEL_GID}" siebel-volumes/MDE01/
-sudo chmod -R 755 siebel-volumes/MDE01/
+)
+for dir in "${LOG_DIRS[@]}"; do
+    if [ "$(stat -c '%u:%g' "$dir" 2>/dev/null)" != "${SIEBEL_UID}:${SIEBEL_GID}" ]; then
+        sudo mkdir -p "${LOG_DIRS[@]}"
+        sudo chown -R "${SIEBEL_UID}:${SIEBEL_GID}" siebel-volumes/MDE01/
+        sudo chmod -R 755 siebel-volumes/MDE01/
+        break
+    fi
+done
 
 echo "==> Recreating the mde container for a guaranteed clean starting state"
 docker compose up -d --force-recreate mde
@@ -516,11 +527,11 @@ if [ "${OFFSHORE_ACCESS:-false}" = "true" ]; then
     echo "    Creating restricted Oracle account..."
     sed "s|<STRONG_PASSWORD>|${OFFSHORE_DB_PWD}|g" \
         "$(dirname "$0")/security/01-create-offshore-db-account.sql" | \
-        docker compose exec -T oracle \
+        docker compose exec -T oracle19c \
             sqlplus -s "sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba"
 
     echo "    Configuring Oracle audit policies..."
-    docker compose exec -T oracle \
+    docker compose exec -T oracle19c \
         sqlplus -s "sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
         < "$(dirname "$0")/security/02-configure-oracle-audit.sql"
 

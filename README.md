@@ -211,6 +211,25 @@ Expected: `SIEBEL_VERSION=24.9.0.0.0`.
 
 ---
 
+## Script quick reference
+
+| Situation | Command |
+|---|---|
+| Fresh machine / first-time setup | `./scripts/start.sh` |
+| Nuke everything and rebuild from dump | `./scripts/reset.sh` |
+| Daily restart (already bootstrapped) | `./scripts/restart.sh` |
+| Retry a failed bootstrap (DB imported, bootstrap failed) | `./scripts/bootstrap-mde.sh` |
+
+**`reset.sh`** tears down all containers, wipes the Oracle data directory, and calls `start.sh`. Use it to verify repeatability or after replacing the dump file. Dockerfile changes are picked up automatically; pass `--rebuild-images` only to rebuild without the Docker cache.
+
+**`start.sh`** builds images if needed, starts Oracle (which runs init scripts and the dump import on first run), then calls `bootstrap-mde.sh`.
+
+**`restart.sh`** assumes gtwysrvr is already bootstrapped — it starts each service in order and waits for the UI to be ready. Do not use this on a clean slate.
+
+**`bootstrap-mde.sh`** is called by `start.sh`; run it standalone only if the DB import finished but bootstrap failed partway through.
+
+---
+
 ## Stopping and restarting
 
 To stop all containers (data is preserved):
@@ -227,7 +246,7 @@ To start them again without rebuilding or re-bootstrapping:
 
 This starts the containers, waits for Oracle, starts the Siebel Tomcats, and tells you when the UI is ready.
 
-> **Never** delete the `ORACLE_DATA_DIR` directory (default `./oracle-data`) — it holds the Oracle datafiles and losing it requires a full 2-hour schema re-import. `docker compose down -v` is safe since Oracle data is a bind mount, not a named volume.
+> **Never** delete the `ORACLE_DATA_DIR` directory (default `./oracle-data`) without intending a full rebuild — it holds the Oracle datafiles and losing it requires a full 2-hour schema re-import. Use `./scripts/reset.sh` if a full rebuild is what you want.
 
 ---
 
@@ -235,7 +254,7 @@ This starts the containers, waits for Oracle, starts the Siebel Tomcats, and tel
 
 - **Changing passwords after first start**: `AI_USER_PWD` and `SIEBEL_ANON_PWD` are rendered into the Oracle DB on first start by `01-setup.sh`. If you change them in `.env` afterwards, update the live DB with `ALTER USER SADMIN IDENTIFIED BY "...";` (and `GUESTCST` similarly), or drop the `oracle_data` volume and let the DB re-provision from scratch with `docker compose down -v`.
 - **Failed import**: If the container crashes mid-import, clear the Oracle data directory and start clean: `docker compose down && sudo rm -rf "${ORACLE_DATA_DIR:-./oracle-data}" && docker compose up -d oracle19c`.
-- **Import log**: `data/dumps/impdp_siebel.log`. Some grant errors are expected (roles that don't exist in this environment). Verify with the SQL queries above.
+- **Import log**: `data/dumps/impdp_siebel.log`. `ORA-01917` or `ORA-01919` (user or role does not exist) means grants were lost and bootstrap will fail. Verify with the SQL queries above.
 - **Re-bootstrapping**: The bootstrap script force-recreates the MDE container every run, wiping its internal gateway state. Running it again does a full reconfiguration from scratch.
 - **`ENABLE_ARCHIVELOG`** is hardcoded to `true` — required by Siebel.
 
