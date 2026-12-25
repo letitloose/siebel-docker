@@ -90,6 +90,9 @@ services:
       - "${DB_PORT}:1521"
       - "5500:5500"
     env_file: .env
+    environment:
+      # Keep the source database's password out of this container
+      EXPORT_PWD: ""
     volumes:
       - ${ORACLE_DATA_DIR:-./oracle-data}:/opt/oracle/oradata
       - ${DATA_DIR:-./data}/dumps:/opt/oracle/dumps

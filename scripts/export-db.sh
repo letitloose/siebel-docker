@@ -1,68 +1,238 @@
 #!/bin/bash
-# Exports a full database dump that start.sh can import.
+# Exports a full database dump into DATA_DIR/dumps, ready for start.sh or reset.sh to import.
 #
-#   ./scripts/export-db.sh NAME                      # local Docker database
-#   ./export-db.sh NAME --pdb PDB [--dir DIRECTORY]  # on a database server, as the oracle user
+#   ./scripts/export-db.sh NAME [options]
 #
-# Writes NAME_01.dmp, NAME_02.dmp, ... Set DUMP_FILE=NAME_%U.dmp in .env to import them.
-# DIRECTORY is an Oracle directory object, not a path (default DATA_PUMP_DIR).
-# Set EXPORT_PARALLEL to change the number of workers (default 2).
+# Exports the database set by EXPORT_CONNECT in .env, or the local Docker database
+# if that is not set. Writes NAME_01.dmp, NAME_02.dmp, ...
+# If copying from a remote database is interrupted, run the same command again.
+#
+#   --local                export the local Docker database even if EXPORT_CONNECT is set
+#   --slim                 leave out the analytics schemas, emails, audit history, workflow
+#                          logs, and all activities except templates (or EXPORT_SLIM=true)
+#   --exclude-schema A,B   leave out whole schemas (uppercase)
+#   --skip-data T1,T2      export these tables empty (uppercase)
 export MSYS_NO_PATHCONV=1
 set -euo pipefail
 
-usage() { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 1; }
+usage() { sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 1; }
 
 NAME="${1:-}"
-[[ "$NAME" =~ ^[A-Za-z0-9_-]+$ ]] || usage
+[[ "$NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || usage
 shift
-PDB=""
-DIR=DATA_PUMP_DIR
+cd "$(dirname "$0")/.."
+set -a; source .env; set +a
+
+SLIM="${EXPORT_SLIM:-false}"
+EXCLUDE_SCHEMAS=""
+SKIP_DATA=""
+SLIM_SCHEMAS=JCBAUSCHEMA,LMILESCREATE
+SLIM_TABLES=S_EVT_MAIL,S_EVT_MAIL_STAT,S_AUDIT_ITEM,S_AUDIT_READ,S_WFA_STPRP_LOG,S_WFA_INSTP_LOG,S_WFA_INST_LOG,S_EVT_ACT_3FNIDMOV
 while [ $# -gt 0 ]; do
     case "$1" in
-        --pdb) PDB="${2:?--pdb needs a value}"; shift 2 ;;
-        --dir) DIR="${2:?--dir needs a value}"; shift 2 ;;
+        --local) EXPORT_CONNECT=""; shift ;;
+        --slim) SLIM=true; shift ;;
+        --exclude-schema) EXCLUDE_SCHEMAS="${2:?--exclude-schema needs a value}"; shift 2 ;;
+        --skip-data) SKIP_DATA="${2:?--skip-data needs a value}"; shift 2 ;;
         *) usage ;;
     esac
 done
+if [ "$SLIM" = true ]; then
+    EXCLUDE_SCHEMAS="${SLIM_SCHEMAS}${EXCLUDE_SCHEMAS:+,$EXCLUDE_SCHEMAS}"
+    SKIP_DATA="${SLIM_TABLES}${SKIP_DATA:+,$SKIP_DATA}"
+fi
+[[ "${EXCLUDE_SCHEMAS}${SKIP_DATA}" =~ ^[A-Z0-9_,\$]*$ ]] || usage
 
-# ORACLE_PDB_SID makes "/ as sysdba" connect to the PDB. Without it the export
-# silently captures the container root instead of the Siebel database.
+EXPORT_CONNECT="${EXPORT_CONNECT:-}"
+EXPORT_USER="${EXPORT_USER:-sys}"
+EXPORT_DIR="${EXPORT_DIR:-DATA_PUMP_DIR}"
+EXPORT_PARALLEL="${EXPORT_PARALLEL:-2}"
+if [ -n "$EXPORT_CONNECT" ]; then
+    if [ -z "${EXPORT_PWD:-}" ]; then
+        read -rsp "Password for ${EXPORT_USER} at ${EXPORT_CONNECT}: " EXPORT_PWD; echo
+    fi
+    [[ "$EXPORT_PWD" != *'"'* ]] || { echo "ERROR: EXPORT_PWD cannot contain a double quote"; exit 1; }
+fi
+export NAME SLIM EXCLUDE_SCHEMAS SKIP_DATA EXPORT_CONNECT EXPORT_USER EXPORT_PWD="${EXPORT_PWD:-}" EXPORT_DIR EXPORT_PARALLEL
+
+# Runs inside the local Oracle container. A remote database writes its dump on its own
+# server, so the local database then pulls the files over a temporary database link.
 BODY=$(cat << 'SCRIPT'
 set -euo pipefail
-NAME=$1 DIR=$2 PARALLEL=$3
-export ORACLE_PDB_SID=$4
-con=$(printf 'set heading off feedback off pages 0\nselect sys_context(%suserenv%s,%scon_name%s) from dual;\n' "'" "'" "'" "'" | sqlplus -s / as sysdba | tr -d '[:space:]')
-if [ "${con^^}" != "${ORACLE_PDB_SID^^}" ]; then
-    echo "ERROR: connected to '${con}', expected PDB '${ORACLE_PDB_SID}'"; exit 1
+umask 077
+export ORACLE_SID=${ORACLE_SID:-ORCLCDB} ORACLE_PDB_SID=ORCLPDB1
+dumps=/opt/oracle/dumps
+log="${dumps}/${NAME}_export.log"
+exec 9> "${dumps}/.${NAME}.lock"
+flock -n 9 || { echo "ERROR: an export named ${NAME} is still running. Wait for it to finish, then run this again."; exit 1; }
+quoted() { echo "'${1//,/\',\'}'"; }
+local_sql() { { echo "set heading off feedback off pages 0 lines 4000 trimspool on define off serveroutput on"; cat; } | sqlplus -s / as sysdba; }
+
+if [ -n "$EXPORT_CONNECT" ]; then
+    login="${EXPORT_USER}/\"${EXPORT_PWD}\"@${EXPORT_CONNECT}"
+    par_login="$login"
+    link_user=$EXPORT_USER link_pwd=$EXPORT_PWD
+    if [ "${EXPORT_USER,,}" = sys ]; then
+        login="${login} as sysdba"
+        par_login="'${login}'"
+        # Oracle does not allow SYS over a database link, so the copy uses a temporary
+        # account. It is created after the export, so it is never in the dump.
+        link_user=SIEBEL_DUMP_COPY_TMP
+        link_pwd="Qz7#_Xk9$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+    fi
+    source_name="$EXPORT_CONNECT"
+    dir=$EXPORT_DIR
+    # The login is sent on standard input so the password never shows in the process list.
+    source_sql() { { echo "set heading off feedback off pages 0 lines 4000 trimspool on define off"; echo "connect ${login}"; cat; } | sqlplus -s /nolog; }
+else
+    par_login="'/ as sysdba'"
+    source_name="local Docker database"
+    dir=siebel_dumps
+    source_sql() { local_sql; }
 fi
-path=$(printf 'set heading off feedback off pages 0 lines 4000 trimspool on\nselect directory_path from dba_directories where directory_name = upper(%s%s%s);\n' "'" "$DIR" "'" | sqlplus -s / as sysdba | tr -d '\n' | xargs)
-[ -n "$path" ] || { echo "ERROR: Oracle directory ${DIR} does not exist in ${con}"; exit 1; }
-if compgen -G "${path}/${NAME}_[0-9]*.dmp" > /dev/null; then
-    echo "ERROR: ${path}/${NAME}_*.dmp already exists. Choose another name."; exit 1
+
+info=$(source_sql << SQL
+select 'CON=' || sys_context('userenv','con_name') from dual;
+select 'HOST=' || sys_context('userenv','server_host') from dual;
+select 'DIR=' || directory_path from dba_directories where directory_name = upper('${dir}');
+select 'GB=' || round(sum(bytes)/1e9) from dba_segments;
+SQL
+) || true
+field() { sed -n "s/^$1=//p" <<< "$info" | head -1; }
+con=$(field CON)
+[ -n "$con" ] || { echo "ERROR: could not connect to ${source_name}:"; echo "$info" | grep -E '(ORA|TNS|SP2)-' | head -3; exit 1; }
+[ "$con" != 'CDB$ROOT' ] || { echo "ERROR: ${source_name} is the container root. Use the service name of the PDB."; exit 1; }
+path=$(field DIR)
+[ -n "$path" ] || { echo "ERROR: Oracle directory ${dir} does not exist in ${con}, or ${EXPORT_USER} cannot see it"; exit 1; }
+if [ -n "$EXPORT_CONNECT" ] && [[ "$path" == +* ]]; then
+    echo "ERROR: ${dir} is in ASM storage (${path}). Set EXPORT_DIR to a directory on a normal filesystem."; exit 1
 fi
-echo "==> Exporting ${con} to ${path}/${NAME}_NN.dmp"
-df -h "$path" | tail -1 | awk '{print "    Free space: " $4}'
-rc=0
-expdp "'/ as sysdba'" FULL=Y EXCLUDE=TABLESPACE DIRECTORY="$DIR" \
-    DUMPFILE="${NAME}_%U.dmp" FILESIZE=5G LOGFILE="${NAME}_export.log" PARALLEL="$PARALLEL" \
-    > /dev/null 2>&1 || rc=$?
-tail -1 "${path}/${NAME}_export.log"
-if [ "$rc" -ne 0 ]; then
-    echo "ERROR: export finished with errors. See ${path}/${NAME}_export.log"
-    grep 'ORA-' "${path}/${NAME}_export.log" | sort | uniq -c | sort -rn | head
+echo "==> Source: ${con} on $(field HOST) ($(field GB) GB in use), via ${source_name}"
+
+if [ -n "$EXPORT_CONNECT" ] && [ -f "$log" ] && grep -qE '^Job .* completed ' "$log"; then
+    grep -qxF "Source: ${source_name}" "$log" || { echo "ERROR: ${NAME} was exported from a different database. Choose another name."; exit 1; }
+    echo "==> ${NAME} is already exported. Copying any files that are missing (export options are ignored)"
+else
+    if compgen -G "${dumps}/${NAME}_[0-9]*.dmp" > /dev/null; then
+        echo "ERROR: ${NAME}_*.dmp already exists in the dumps folder. Choose another name."; exit 1
+    fi
+    par=$(mktemp)
+    trap 'rm -f "$par"' EXIT
+    cat > "$par" << PAR
+USERID=${par_login}
+FULL=Y
+EXCLUDE=TABLESPACE
+DIRECTORY=${dir}
+DUMPFILE=${NAME}_%U.dmp
+FILESIZE=20G
+NOLOGFILE=Y
+PARALLEL=${EXPORT_PARALLEL}
+PAR
+    if [ -n "$EXCLUDE_SCHEMAS" ]; then
+        echo "EXCLUDE=SCHEMA:\"IN ($(quoted "$EXCLUDE_SCHEMAS"))\"" >> "$par"
+        echo "    Leaving out schemas: ${EXCLUDE_SCHEMAS}"
+    fi
+    if [ -n "$SKIP_DATA" ]; then
+        echo "EXCLUDE=TABLE_DATA:\"IN ($(quoted "$SKIP_DATA"))\"" >> "$par"
+        echo "    Exporting these tables empty: ${SKIP_DATA}"
+    fi
+    if [ "$SLIM" = true ]; then
+        # Child tables are found by column so that tables this database lacks are ignored.
+        queries=$(source_sql << 'SQL'
+select 'QUERY=SIEBEL.S_EVT_ACT:"WHERE TEMPLATE_FLG <> ''N''"' from dual;
+select 'QUERY=SIEBEL.' || table_name || ':"WHERE ' || column_name ||
+       ' IN (SELECT ROW_ID FROM SIEBEL.S_EVT_ACT WHERE TEMPLATE_FLG <> ''N'')"'
+from dba_tab_columns
+where owner = 'SIEBEL'
+and ((column_name = 'PAR_ROW_ID' and table_name in ('S_EVT_ACT_FNX','S_EVT_ACT_CAL','S_EVT_ACT_FSX',
+        'S_EVT_ACT_LSX','S_EVT_ACT_X','S_EVT_ACT_CSX','S_EVT_CAL','S_EVT_MKTG','S_ACTIVITY_ATT'))
+  or (column_name = 'ACTIVITY_ID' and table_name in ('S_ACT_EMP','S_ACT_CONTACT')))
+order by table_name;
+SQL
+)
+        if grep -v '^QUERY=' <<< "$queries"; then echo "ERROR: could not build the activity filter"; exit 1; fi
+        echo "$queries" >> "$par"
+        echo "    Keeping only template activities (S_EVT_ACT and its child tables)"
+    fi
+    echo "==> Exporting to ${path}. Progress: ${NAME}_export.log in the dumps folder"
+    echo "Source: ${source_name}" > "$log"
+    expdp parfile="$par" < /dev/null >> "$log" 2>&1 || true
+    if ! grep -E '^Job .* completed ' "$log"; then
+        echo "ERROR: the export failed:"; grep -E '(ORA|LRM|UDE)-' "$log" | head; exit 1
+    fi
+fi
+
+files=$(sed -nE "s#^  .*/(${NAME}_[0-9]+\.dmp)\$#\1#p" "$log" | sort -u)
+[ -n "$files" ] || { echo "ERROR: no dump files listed in the export log"; exit 1; }
+
+if [ -n "$EXPORT_CONNECT" ]; then
+    link="EXPORT_SOURCE_LINK"
+    drop_copy_access() {
+        local_sql <<< "drop database link ${link};" > /dev/null || true
+        [ "$link_user" != SIEBEL_DUMP_COPY_TMP ] || source_sql <<< "drop user ${link_user} cascade;" || true
+    }
+    # A killed run can leave these behind
+    drop_copy_access > /dev/null
+    finish() {
+        rm -f "${par:-}"
+        left=$(drop_copy_access | grep -E '(ORA|SP2)-' || true)
+        [ -z "$left" ] || echo "WARNING: could not drop ${link_user} on the source database. Drop it yourself: ${left}"
+    }
+    trap finish EXIT
+    if [ "$link_user" = SIEBEL_DUMP_COPY_TMP ]; then
+        out=$(source_sql << SQL
+create user ${link_user} identified by "${link_pwd}";
+grant create session to ${link_user};
+grant read, write on directory ${dir} to ${link_user};
+grant execute on sys.dbms_file_transfer to ${link_user};
+grant execute on sys.utl_file to ${link_user};
+SQL
+)
+        [ -z "$out" ] || { echo "ERROR: could not create the temporary copy account:"; echo "$out" | head -5; exit 1; }
+    fi
+    local_sql <<< "create database link ${link} connect to ${link_user} identified by \"${link_pwd}\" using '${EXPORT_CONNECT}';" | grep -v '^$' || true
+    need=0
+    declare -A size
+    for f in $files; do
+        [ ! -f "${dumps}/${f}" ] || continue
+        out=$(local_sql << SQL
+declare e boolean; l number; b binary_integer;
+begin utl_file.fgetattr@${link}('${dir}', '${f}', e, l, b); dbms_output.put_line('SIZE=' || l); end;
+/
+SQL
+)
+        size[$f]=$(sed -n 's/^SIZE=//p' <<< "$out")
+        [ -n "${size[$f]}" ] || { echo "ERROR: cannot read ${f} on the database server"; echo "$out" | head -5; exit 1; }
+        need=$(( need + size[$f] ))
+    done
+    free=$(df --output=avail -B1 "$dumps" | tail -1)
+    [ "$free" -gt "$need" ] || { echo "ERROR: the dumps folder needs $((need / 1000000000)) GB, but only $((free / 1000000000)) GB is free"; exit 1; }
+    for f in $files; do
+        if [ -f "${dumps}/${f}" ]; then echo "    ${f} already copied"; continue; fi
+        echo "    Copying ${f} ($(numfmt --to=iec "${size[$f]}"))"
+        rm -f "${dumps}/${f}.part"
+        out=$(local_sql <<< "exec dbms_file_transfer.get_file('${dir}', '${f}', '${link}', 'SIEBEL_DUMPS', '${f}.part');")
+        if [ -n "$out" ] || [ "$(stat -c %s "${dumps}/${f}.part" 2>/dev/null)" != "${size[$f]}" ]; then
+            echo "ERROR: ${f} did not copy correctly. Run the same command again."; echo "$out" | head -5; exit 1
+        fi
+        mv "${dumps}/${f}.part" "${dumps}/${f}"
+        out=$(local_sql <<< "exec utl_file.fremove@${link}('${dir}', '${f}');")
+        [ -z "$out" ] || echo "    WARNING: could not delete ${path}/${f} from the database server"
+    done
+fi
+
+rm -f "${dumps}/.${NAME}.lock"
+for f in $files; do ls -lh "${dumps}/${f}" | awk '{print "    " $5 "  " $NF}'; done
+if grep -q '^ORA-' "$log"; then
+    echo "ERROR: the export finished with errors, so data may be missing:"
+    grep '^ORA-' "$log" | sort | uniq -c | sort -rn | head
     exit 1
 fi
-ls -lh "${path}/${NAME}"_*.dmp | awk '{print "    " $5 "  " $NF}'
 SCRIPT
 )
 
-if [ -n "$PDB" ]; then
-    bash -c "$BODY" export-db "$NAME" "$DIR" "${EXPORT_PARALLEL:-2}" "$PDB"
-else
-    cd "$(dirname "$0")/.."
-    docker compose exec -T -u oracle oracle19c bash -c \
-        'source ~/.bash_profile 2>/dev/null; exec bash -c "$0" export-db "$@"' \
-        "$BODY" "$NAME" siebel_dumps "${EXPORT_PARALLEL:-2}" ORCLPDB1
-fi
+docker exec -u oracle -e NAME -e SLIM -e EXCLUDE_SCHEMAS -e SKIP_DATA -e EXPORT_CONNECT -e EXPORT_USER \
+    -e EXPORT_PWD -e EXPORT_DIR -e EXPORT_PARALLEL "$DB_HOST" \
+    bash -c 'source ~/.bash_profile 2>/dev/null; exec bash -c "$0"' "$BODY"
 
 echo "==> Done. To import it, set DUMP_FILE=${NAME}_%U.dmp in .env"

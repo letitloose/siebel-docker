@@ -27,9 +27,6 @@ CURL_MAX_TIME=120
 # here would not rename the database users, so they are not configurable.
 SIEBEL_TABLEOWNER=SIEBEL
 SIEBEL_ANON_USER=GUESTCST
-# Expected number of '. . imported' lines in the impdp log for Siebel 24.9.
-# Update if you switch to a different dump version.
-IMPORT_OBJECT_TOTAL=5665
 
 # Performs a curl request against the Cloud Gateway API and prints the
 # response. -k is required because the server uses the self-signed
@@ -109,6 +106,9 @@ echo "==> Waiting for Siebel schema to be ready"
 echo "    Existing DB: ready in seconds. First run: ~2 hours (DB creation + schema import)."
 echo "    Polling every 10s for the first 5 minutes, then every 5 minutes if still waiting."
 db_wait_start=$(date +%s)
+# Table count for the progress message, from the log export-db.sh writes beside the dump.
+# A few system tables are exported but not imported, so progress stops just short of it.
+export_log="/opt/oracle/dumps/${DUMP_FILE%_%U.dmp}_export.log"
 db_poll_interval=10
 while true; do
     schema_ready=$(docker compose exec -T oracle19c bash -c \
@@ -139,12 +139,13 @@ while true; do
         echo "    [$(date '+%H:%M:%S')] Full DB import detected — switching to 5-minute polling."
     fi
 
-    imported=$(docker compose exec -T oracle19c grep -c '. . imported' /opt/oracle/dumps/impdp_siebel.log 2>/dev/null || echo 0)
+    imported=$(docker compose exec -T oracle19c grep -c '. . imported' /opt/oracle/dumps/impdp_siebel.log 2>/dev/null || true)
+    import_total=$(docker compose exec -T oracle19c grep -c '^\. \. exported' "$export_log" 2>/dev/null || true)
     last_obj=$(docker compose logs oracle19c 2>/dev/null \
         | grep "Processing object type" | tail -1 \
         | sed 's/.*Processing object type //') || true
     if [ "$import_running" = "yes" ]; then
-        echo "    [$(date '+%H:%M:%S')] ${imported}/${IMPORT_OBJECT_TOTAL} objects imported — phase: ${last_obj:-waiting for import to start}"
+        echo "    [$(date '+%H:%M:%S')] ${imported:-0}${import_total:+ of about ${import_total}} tables imported — phase: ${last_obj:-waiting for import to start}"
     else
         echo "    [$(date '+%H:%M:%S')] Waiting for database..."
     fi

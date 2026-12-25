@@ -45,17 +45,51 @@ With the `oracle19c` container running and healthy:
 
 This writes `dev_full_01.dmp`, `dev_full_02.dmp` and so on to `./data/dumps/` (about 6 minutes and 22 GB for the dev database). It refuses to overwrite an existing dump.
 
-### From an OCI DBaaS (production)
+### From a remote database (OCI DBaaS)
 
-Copy `scripts/export-db.sh` to the database host and run it there as the `oracle` user, with the environment set for the right database. It needs nothing else from this repo.
+Run this on the OCI instance that will do the import. Its `oracle19c` container must be running, because it does the export and copy. Set the source in `.env`:
 
-```bash
-./export-db.sh prod_full --pdb <PDB_NAME>
+```
+EXPORT_CONNECT=//<db-host>:1521/<pdb-service-name>
+EXPORT_USER=sys
+EXPORT_SLIM=true
 ```
 
-`--pdb` matters: a plain `expdp "/ as sysdba"` connects to the container root and exports the wrong database. The script stops if it is not connected to the PDB you named. The dump goes to the `DATA_PUMP_DIR` directory object; use `--dir` to choose another. The script prints the path and free space before it starts. Set `EXPORT_PARALLEL=4` to use more workers.
+Then run it inside `tmux`, so a dropped connection does not stop it:
 
-**Do not copy the dump outside OCI.** Transfer it to the new OCI VM's block volume (see Part 2b).
+```bash
+./scripts/export-db.sh prod_full
+```
+
+The script asks for the password unless `EXPORT_PWD` is set. It prints the source database and server before it starts, and refuses to export the container root.
+
+Oracle writes the dump on the source server. The script then copies each file over the database connection to `DATA_DIR/dumps` and deletes it from the server. If the copy is interrupted, run the same command again.
+
+You need:
+
+- Port 1521 open from the instance to the database server
+- The `SYS` password for the source database. Oracle does not let `SYS` copy files between databases, so the script creates a temporary account, `SIEBEL_DUMP_COPY_TMP`, for the copy and drops it afterwards. That account can only read and write `EXPORT_DIR`, and it is never in the dump. `EXPORT_USER=system` also works and needs no temporary account
+- Enough free space for the whole dump on the source server (in `EXPORT_DIR`, default `DATA_PUMP_DIR`) and on the block volume
+
+To find the PDB's service name, run `select name, con_id from v$services` on the source. The container root is `con_id` 1.
+
+Set `EXPORT_PARALLEL=4` to use more workers. Use `--local` to export the local Docker database while `EXPORT_CONNECT` is set.
+
+For a copy that does not need full history, add `--slim` or set `EXPORT_SLIM=true`:
+
+```bash
+./scripts/export-db.sh prod_full --slim
+```
+
+This leaves out:
+
+- The analytics schemas `JCBAUSCHEMA` and `LMILESCREATE`
+- Emails (`S_EVT_MAIL`), audit history and workflow logs. The tables are created empty.
+- All activities except templates, in `S_EVT_ACT` and its child tables. Cases will show no activity history.
+
+Use `--exclude-schema` and `--skip-data` to leave out more.
+
+**Do not copy the dump outside OCI.**
 
 ---
 
@@ -77,16 +111,9 @@ This **deletes the current database**, imports the dump and runs bootstrap. On a
 
 ---
 
-## Part 2b — OCI: transfer dump to new VM (stays within OCI)
+## Part 2b — OCI: build from the dump
 
-On the DBaaS host, scp the dump files directly to the new VM's block volume. Everything stays within OCI.
-
-```bash
-# From the DBaaS host
-scp <path printed by export-db.sh>/prod_full_*.dmp opc@<new-vm-private-ip>:/mnt/siebel/data/dumps/
-```
-
-Then on the new VM set `DUMP_FILE=prod_full_%U.dmp` in `.env` and run `./scripts/start.sh`.
+The export script leaves the dump in `DATA_DIR/dumps` on the block volume. Set `DUMP_FILE=prod_full_%U.dmp` in `.env`, then run `./scripts/start.sh` for a new environment or `./scripts/reset.sh` to replace an existing database.
 
 For OCI infrastructure setup (block volumes, compute instance, Docker install) see [oci-setup.md](oci-setup.md).
 

@@ -4,24 +4,29 @@ WHENEVER SQLERROR CONTINUE
 CREATE OR REPLACE DIRECTORY siebel_dumps AS '/opt/oracle/dumps';
 GRANT READ, WRITE ON DIRECTORY siebel_dumps TO sys;
 
+-- BIGFILE because an ordinary datafile stops at 32 GB.
 -- Tablespaces must be pre-created with correct Docker datafile paths before the
 -- FULL import runs. The dump carries the production paths, which won't match here.
 -- SIEBEL_DATA_JCBAUSHEMA (analytics schema) is intentionally omitted; any objects
 -- that reference it are remapped to SIEBEL_DATA at import time.
-CREATE TABLESPACE siebel_data
+CREATE BIGFILE TABLESPACE siebel_data
    DATAFILE '/opt/oracle/oradata/ORCLCDB/ORCLPDB1/SIEBEL_DATA.DBF' SIZE 2G
    AUTOEXTEND ON NEXT 100M MAXSIZE UNLIMITED
    LOGGING EXTENT MANAGEMENT LOCAL SEGMENT SPACE MANAGEMENT AUTO;
 
-CREATE TABLESPACE siebel_index
+CREATE BIGFILE TABLESPACE siebel_index
    DATAFILE '/opt/oracle/oradata/ORCLCDB/ORCLPDB1/SIEBEL_INDEX.DBF' SIZE 2G
    AUTOEXTEND ON NEXT 100M MAXSIZE UNLIMITED
    LOGGING EXTENT MANAGEMENT LOCAL SEGMENT SPACE MANAGEMENT AUTO;
 
-CREATE TABLESPACE siebel_clone_data
+CREATE BIGFILE TABLESPACE siebel_clone_data
    DATAFILE '/opt/oracle/oradata/ORCLCDB/ORCLPDB1/SIEBEL_CLONE_DATA.DBF' SIZE 2G
    AUTOEXTEND ON NEXT 100M MAXSIZE UNLIMITED
    LOGGING EXTENT MANAGEMENT LOCAL SEGMENT SPACE MANAGEMENT AUTO;
+
+-- Large index builds during the import can need more than one 32 GB file here.
+ALTER TABLESPACE temp ADD TEMPFILE '/opt/oracle/oradata/ORCLCDB/ORCLPDB1/temp02.dbf' SIZE 100M AUTOEXTEND ON NEXT 100M MAXSIZE UNLIMITED;
+ALTER TABLESPACE temp ADD TEMPFILE '/opt/oracle/oradata/ORCLCDB/ORCLPDB1/temp03.dbf' SIZE 100M AUTOEXTEND ON NEXT 100M MAXSIZE UNLIMITED;
 
 -- Prevent imported accounts from expiring immediately in this dev environment.
 ALTER PROFILE DEFAULT LIMIT PASSWORD_VERIFY_FUNCTION NULL;
