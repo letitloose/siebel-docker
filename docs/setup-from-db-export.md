@@ -50,7 +50,7 @@ This writes `dev_full_01.dmp`, `dev_full_02.dmp` and so on to `./data/dumps/` (a
 Run this on the OCI instance that will do the import. Its `oracle19c` container must be running, because it does the export and copy. Set the source in `.env`:
 
 ```
-EXPORT_CONNECT=//<db-host>:1521/<pdb-service-name>
+EXPORT_CONNECT=//<db-host>:1521/<service-name>
 EXPORT_USER=sys
 EXPORT_SLIM=true
 ```
@@ -61,7 +61,7 @@ Then run it inside `tmux`, so a dropped connection does not stop it:
 ./scripts/export-db.sh prod_full
 ```
 
-The script asks for the password unless `EXPORT_PWD` is set. It prints the source database and server before it starts, and refuses to export the container root.
+The script asks for the password unless `EXPORT_PWD` is set. It prints the source database and server before it starts, and stops if that database does not contain the Siebel tables.
 
 Oracle writes the dump on the source server. The script then copies each file over the database connection to `DATA_DIR/dumps` and deletes it from the server. If the copy is interrupted, run the same command again.
 
@@ -71,7 +71,15 @@ You need:
 - The `SYS` password for the source database. Oracle does not let `SYS` copy files between databases, so the script creates a temporary account, `SIEBEL_DUMP_COPY_TMP`, for the copy and drops it afterwards. That account can only read and write `EXPORT_DIR`, and it is never in the dump. `EXPORT_USER=system` also works and needs no temporary account
 - Enough free space for the whole dump on the source server (in `EXPORT_DIR`, default `DATA_PUMP_DIR`) and on the block volume
 
-To find the PDB's service name, run `select name, con_id from v$services` on the source. The container root is `con_id` 1.
+**Finding the service name.** Siebel is not always in a PDB. In OCI dev it is in the container root. Connect to the root of the source as `SYS` and run:
+
+```sql
+select c.con_id, c.name from cdb_tables t join v$containers c on c.con_id = t.con_id
+where t.owner = 'SIEBEL' and t.table_name = 'S_EVT_ACT';
+select con_id, network_name from v$services where network_name is not null;
+```
+
+Use a service with the same `con_id` as Siebel, adding the database domain if the name has none. From the root, accounts whose names start with `C##` do not come across, because a PDB cannot hold them.
 
 Set `EXPORT_PARALLEL=4` to use more workers. Use `--local` to export the local Docker database while `EXPORT_CONNECT` is set.
 

@@ -68,6 +68,7 @@ flock -n 9 || { echo "ERROR: an export named ${NAME} is still running. Wait for 
 quoted() { echo "'${1//,/\',\'}'"; }
 local_sql() { { echo "set heading off feedback off pages 0 lines 4000 trimspool on define off serveroutput on"; cat; } | sqlplus -s / as sysdba; }
 
+COPY_USER=SIEBEL_DUMP_COPY_TMP
 if [ -n "$EXPORT_CONNECT" ]; then
     login="${EXPORT_USER}/\"${EXPORT_PWD}\"@${EXPORT_CONNECT}"
     par_login="$login"
@@ -77,7 +78,7 @@ if [ -n "$EXPORT_CONNECT" ]; then
         par_login="'${login}'"
         # Oracle does not allow SYS over a database link, so the copy uses a temporary
         # account. It is created after the export, so it is never in the dump.
-        link_user=SIEBEL_DUMP_COPY_TMP
+        link_user=$COPY_USER
         link_pwd="Qz7#_Xk9$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
     fi
     source_name="$EXPORT_CONNECT"
@@ -95,13 +96,16 @@ info=$(source_sql << SQL
 select 'CON=' || sys_context('userenv','con_name') from dual;
 select 'HOST=' || sys_context('userenv','server_host') from dual;
 select 'DIR=' || directory_path from dba_directories where directory_name = upper('${dir}');
+select 'SIEBEL=' || count(*) from dba_tables where owner = 'SIEBEL' and table_name in ('S_EVT_ACT', 'S_CONTACT', 'S_APP_VER');
 select 'GB=' || round(sum(bytes)/1e9) from dba_segments;
 SQL
 ) || true
 field() { sed -n "s/^$1=//p" <<< "$info" | head -1; }
 con=$(field CON)
 [ -n "$con" ] || { echo "ERROR: could not connect to ${source_name}:"; echo "$info" | grep -E '(ORA|TNS|SP2)-' | head -3; exit 1; }
-[ "$con" != 'CDB$ROOT' ] || { echo "ERROR: ${source_name} is the container root. Use the service name of the PDB."; exit 1; }
+[ "$(field SIEBEL)" = 3 ] || { echo "ERROR: ${con} on $(field HOST) does not contain the Siebel tables. Siebel may be in another PDB, or in the container root."; exit 1; }
+# Accounts created in the container root must have this prefix.
+if [ "$con" = 'CDB$ROOT' ] && [ "${link_user:-}" = "$COPY_USER" ]; then COPY_USER="C##${COPY_USER}"; link_user=$COPY_USER; fi
 path=$(field DIR)
 [ -n "$path" ] || { echo "ERROR: Oracle directory ${dir} does not exist in ${con}, or ${EXPORT_USER} cannot see it"; exit 1; }
 if [ -n "$EXPORT_CONNECT" ] && [[ "$path" == +* ]]; then
@@ -169,7 +173,7 @@ if [ -n "$EXPORT_CONNECT" ]; then
     link="EXPORT_SOURCE_LINK"
     drop_copy_access() {
         local_sql <<< "drop database link ${link};" > /dev/null || true
-        [ "$link_user" != SIEBEL_DUMP_COPY_TMP ] || source_sql <<< "drop user ${link_user} cascade;" || true
+        [ "$link_user" != "$COPY_USER" ] || source_sql <<< "drop user ${link_user} cascade;" || true
     }
     # A killed run can leave these behind
     drop_copy_access > /dev/null
@@ -179,7 +183,7 @@ if [ -n "$EXPORT_CONNECT" ]; then
         [ -z "$left" ] || echo "WARNING: could not drop ${link_user} on the source database. Drop it yourself: ${left}"
     }
     trap finish EXIT
-    if [ "$link_user" = SIEBEL_DUMP_COPY_TMP ]; then
+    if [ "$link_user" = "$COPY_USER" ]; then
         out=$(source_sql << SQL
 create user ${link_user} identified by "${link_pwd}";
 grant create session to ${link_user};
