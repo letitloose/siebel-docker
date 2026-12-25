@@ -227,9 +227,13 @@ fi
 
 rm -f "${dumps}/.${NAME}.lock"
 for f in $files; do ls -lh "${dumps}/${f}" | awk '{print "    " $5 "  " $NF}'; done
-if grep -q '^ORA-' "$log"; then
+# ORA-39173 only says that data from an encrypted database is readable in the dump.
+if grep -q '^ORA-39173' "$log"; then
+    echo "    NOTE: the source database is encrypted but the dump is not. Keep it private and delete it when done."
+fi
+if grep '^ORA-' "$log" | grep -qv '^ORA-39173'; then
     echo "ERROR: the export finished with errors, so data may be missing:"
-    grep '^ORA-' "$log" | sort | uniq -c | sort -rn | head
+    grep '^ORA-' "$log" | grep -v '^ORA-39173' | sort | uniq -c | sort -rn | head
     exit 1
 fi
 SCRIPT
