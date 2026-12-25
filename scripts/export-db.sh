@@ -239,6 +239,9 @@ fi
 SCRIPT
 )
 
+# Lets this container reach EXPORT_CONNECT, and nothing else outside.
+if [ -n "$EXPORT_CONNECT" ]; then ./scripts/block-outbound.sh; fi
+
 docker exec -u oracle -e NAME -e SLIM -e EXCLUDE_SCHEMAS -e SKIP_DATA -e EXPORT_CONNECT -e EXPORT_USER \
     -e EXPORT_PWD -e EXPORT_DIR -e EXPORT_PARALLEL "$DB_HOST" \
     bash -c 'source ~/.bash_profile 2>/dev/null; exec bash -c "$0"' "$BODY"

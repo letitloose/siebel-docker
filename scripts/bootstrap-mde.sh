@@ -102,6 +102,7 @@ done
 
 echo "==> Recreating the mde container for a guaranteed clean starting state"
 docker compose up -d --force-recreate mde
+./scripts/block-outbound.sh
 echo "==> Waiting for Siebel schema to be ready"
 echo "    Existing DB: ready in seconds. First run: ~2 hours (DB creation + schema import)."
 echo "    Polling every 10s for the first 5 minutes, then every 5 minutes if still waiting."
@@ -173,6 +174,8 @@ for account in "${AI_USERNAME}:AI_USER_PWD" "${SIEBEL_ANON_USER}:SIEBEL_ANON_PWD
 done
 echo "    Import is complete; ${AI_USERNAME} and ${SIEBEL_ANON_USER} can read the Siebel tables."
 
+./scripts/disable-outbound-data.sh
+
 echo "==> Starting internal Tomcat (Cloud Gateway)"
 docker compose exec -T --workdir /config mde bash ./start_ai_internal.sh
 
@@ -218,6 +221,7 @@ api POST /cloudgateway/GatewaySecurityProfile "{
   }
 }"
 
+if [ "${ALLOW_OUTBOUND:-false}" = true ]; then
 echo "==> Importing CaseCenter TLS intermediates into Siebel keystore"
 # outboundeai uses siebelkeystore.jks as its TLS truststore for outbound HTTPS.
 # The JRE's 2016 cacerts bundle lacks the newer Sectigo intermediate CAs that sign
@@ -250,6 +254,7 @@ for i in 2 3 4 5; do
 done
 echo "    Trust store updated."
 TRUSTIMPORT
+fi
 
 echo "==> Restarting internal Tomcat (security profile now configured + TLS trust updated)"
 # The internal Tomcat started before step 2 configured the security profile, which

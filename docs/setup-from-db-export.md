@@ -148,6 +148,27 @@ See [bootstrap.md](bootstrap.md) for what bootstrap configures.
 
 ---
 
+### Protection against contacting live systems
+
+A copied database carries the source's scheduled jobs, mail servers and CaseCenter addresses. Two protections are on by default:
+
+- `block-outbound.sh` adds firewall rules that stop the containers opening connections to anything outside the machine, then tests them. `bootstrap-mde.sh` and `restart.sh` run it before Siebel starts and stop if it fails. The only exception is the database container connecting to `EXPORT_CONNECT`.
+- `disable-outbound-data.sh` cancels every waiting Siebel job and replaces the addresses of mail servers, CaseCenter and web services with `blocked.invalid`. `bootstrap-mde.sh` runs it after the import.
+
+Email, CaseCenter and other integrations therefore do not work in the copy. After a reboot, start Siebel only with `restart.sh`, because the firewall rules are lost when the machine restarts.
+
+Set `ALLOW_OUTBOUND=true` in `.env` before building to turn both off. Never do this for a copy of production. Turning it on later removes the firewall rules but does not bring back the jobs and addresses; rebuild from the dump for that.
+
+To protect a copy that was built before these scripts existed:
+
+```bash
+./scripts/block-outbound.sh
+./scripts/disable-outbound-data.sh
+./scripts/restart.sh
+```
+
+---
+
 ## Part 4 — Optional: offshore access setup
 
 If this environment needs to be accessible to an offshore resource, set these variables in `.env` before running bootstrap:

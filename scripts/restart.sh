@@ -33,6 +33,9 @@ echo "==> Starting containers"
 # bootstrap-generated files (siebenv.sh, enterprises config) live there, not in the image.
 docker compose up -d --no-recreate oracle19c mde
 
+# Firewall rules are lost when the machine reboots, so set them again before Siebel starts.
+./scripts/block-outbound.sh
+
 echo "==> Waiting for Oracle to be ready — expect 1-3 min"
 ora_start=$(date +%s)
 until docker compose exec -T oracle19c bash -c \

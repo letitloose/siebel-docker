@@ -214,6 +214,7 @@ Expected: `SIEBEL_VERSION=24.9.0.0.0`.
 | Situation | Command |
 |---|---|
 | Export a database to a dump | `./scripts/export-db.sh NAME` |
+| Block connections to live systems (runs automatically) | `./scripts/block-outbound.sh` |
 | Fresh machine / first-time setup | `./scripts/start.sh` |
 | Nuke everything and rebuild from dump | `./scripts/reset.sh` |
 | Daily restart (already bootstrapped) | `./scripts/restart.sh` |
