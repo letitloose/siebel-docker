@@ -60,7 +60,7 @@ fi
 awk '
     function count(what) { n[what]++ }
     # The line after ORA-39083 gives the reason; the rest of that message adds nothing.
-    failed != "" { count(failed " not created: " substr($0, 1, 110)); failed = ""; same = 1; next }
+    failed != "" { if (!/C##/) count(failed " not created: " substr($0, 1, 110)); failed = ""; same = 1; next }
     same && /^ORA-/ && !/^ORA-(39|31)/ { next }
     { same = 0 }
     /^ORA-/ && /C##/ { next }

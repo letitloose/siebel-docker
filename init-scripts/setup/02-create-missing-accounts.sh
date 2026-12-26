@@ -32,8 +32,8 @@ PAR
         exit 1
     fi
 
-    # export-db.sh saves the grants Data Pump leaves out when Siebel is in the container
-    # root. Skip those for accounts that every Oracle database already has.
+    # export-db.sh saves the passwords and grants Data Pump leaves out. Skip those for
+    # accounts that every Oracle database already has.
     saved_grants="$dumps/${DUMP_FILE%_%U.dmp}_grants.sql"
     : > "$work/grants.sql"
     if [ -s "$saved_grants" ]; then
@@ -108,10 +108,10 @@ SQL
     if [ -s "$work/grants.sql" ]; then
         { echo "SET FEEDBACK OFF DEFINE OFF ECHO ON"; cat "$work/grants.sql"; echo "EXIT"; } > "$work/apply.sql"
         sqlplus -s "$connect" @"$work/apply.sql" > "$work/apply.out" 2>&1
-        echo "    applied $(grep -c '^GRANT' "$work/grants.sql") grant(s) saved by export-db.sh"
+        echo "    applied $(grep -c '^GRANT' "$work/grants.sql") grant(s) and $(grep -c 'IDENTIFIED BY VALUES' "$work/grants.sql") password(s) saved by export-db.sh"
         if grep -qE '(ORA|SP2)-' "$work/apply.out"; then
             echo "WARNING: some saved grants failed:"
-            grep -B3 -E '(ORA|SP2)-' "$work/apply.out" | head -60
+            grep -B3 -E '(ORA|SP2)-' "$work/apply.out" | sed "s/VALUES '.*/VALUES (hidden)/" | head -60
             grep -oE '(ORA|SP2)-.*' "$work/apply.out" | sort | uniq -c | sed 's/$/ (applying saved grants)/' >> "$IMPORT_PROBLEMS"
         fi
     fi

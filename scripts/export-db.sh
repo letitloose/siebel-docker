@@ -92,7 +92,8 @@ else
     source_sql() { local_sql; }
 fi
 
-info=$(source_sql << SQL
+read_source() {
+    info=$(source_sql << SQL
 select 'CON=' || sys_context('userenv','con_name') from dual;
 select 'HOST=' || sys_context('userenv','server_host') from dual;
 select 'DIR=' || directory_path from dba_directories where directory_name = upper('${dir}');
@@ -100,9 +101,38 @@ select 'SIEBEL=' || count(*) from dba_tables where owner = 'SIEBEL' and table_na
 select 'GB=' || round(sum(bytes)/1e9) from dba_segments;
 SQL
 ) || true
+}
+read_source
 field() { sed -n "s/^$1=//p" <<< "$info" | head -1; }
 con=$(field CON)
 [ -n "$con" ] || { echo "ERROR: could not connect to ${source_name}:"; echo "$info" | grep -E '(ORA|TNS|SP2)-' | head -3; exit 1; }
+# Siebel can be in the container root or in a PDB. If this is the root and Siebel is in one
+# of its PDBs, connect to that PDB instead.
+if [ -n "$EXPORT_CONNECT" ] && [ "$con" = 'CDB$ROOT' ] && [ "$(field SIEBEL)" != 3 ]; then
+    found=$(source_sql << 'SQL' | sed -n 's/^PDB=//p'
+select 'PDB=' || p.name || ' ' || min(s.network_name) from v$pdbs p
+join v$active_services s on s.con_id = p.con_id
+ and (lower(s.network_name) = lower(p.name) or lower(s.network_name) like lower(p.name) || '.%')
+where p.con_id in (select con_id from cdb_tables
+    where owner = 'SIEBEL' and table_name in ('S_EVT_ACT', 'S_CONTACT', 'S_APP_VER')
+    group by con_id having count(*) = 3)
+group by p.name;
+SQL
+)
+    if [ "$(grep -c . <<< "$found")" -gt 1 ]; then
+        echo "ERROR: more than one PDB contains Siebel. Set EXPORT_CONNECT to the service name of the one you want:"
+        echo "$found" | sed 's/^/    /'; exit 1
+    elif [ -n "$found" ]; then
+        pdb_connect="${EXPORT_CONNECT%/*}/${found#* }"
+        echo "==> Siebel is in the PDB ${found%% *}, not the container root. Using ${pdb_connect}"
+        login="${login//"$EXPORT_CONNECT"/$pdb_connect}"
+        par_login="${par_login//"$EXPORT_CONNECT"/$pdb_connect}"
+        EXPORT_CONNECT=$pdb_connect source_name=$pdb_connect
+        read_source
+        con=$(field CON)
+        [ -n "$con" ] || { echo "ERROR: could not connect to ${source_name}:"; echo "$info" | grep -E '(ORA|TNS|SP2)-' | head -3; exit 1; }
+    fi
+fi
 [ "$(field SIEBEL)" = 3 ] || { echo "ERROR: ${con} on $(field HOST) does not contain the Siebel tables. Siebel may be in another PDB, or in the container root."; exit 1; }
 # Accounts created in the container root must have this prefix.
 if [ "$con" = 'CDB$ROOT' ] && [ "${link_user:-}" = "$COPY_USER" ]; then COPY_USER="C##${COPY_USER}"; link_user=$COPY_USER; fi
@@ -166,31 +196,44 @@ SQL
     fi
 fi
 
-# Data Pump silently leaves out grants made for all containers, which is how accounts in
-# the container root normally get theirs. The import applies this file before loading tables,
-# and uses the tablespace list to redirect tables whose tablespace it does not have.
+# Data Pump silently leaves out some accounts with their passwords (all of them when Siebel
+# is in the container root), and grants made for all containers. The import applies this file
+# before loading tables, and uses the tablespace list to redirect tables whose tablespace it
+# does not have. SADMIN, GUESTCST and SIEBEL get their passwords from .env instead.
 grants="${dumps}/${NAME}_grants.sql"
-if [ "$con" = 'CDB$ROOT' ] && [ ! -s "$grants" ]; then
-    echo "==> Saving the grants that Data Pump leaves out"
-    source_sql > "${grants}.part" << 'SQL' || true
-select 'ALTER USER "' || username || '" DEFAULT ROLE ALL;' from dba_users
-where username not like 'C##%' order by 1;
+if ! grep -qsx -- '-- complete with passwords' "$grants"; then
+    echo "==> Saving the accounts, passwords and grants that Data Pump leaves out"
+    if [ "$con" = 'CDB$ROOT' ]; then
+        omitted="d.username not like 'C##%' and d.username not in ('SYS', 'SYSTEM')" grants_omitted="1 = 1"
+    else
+        omitted="d.common = 'NO' and d.oracle_maintained = 'Y'" grants_omitted="1 = 0"
+    fi
+    source_sql > "${grants}.part" << SQL || true
+select 'ALTER USER "' || d.username || '" DEFAULT ROLE ALL;' from dba_users d where ${omitted} order by 1;
+select 'ALTER USER "' || d.username || '" IDENTIFIED BY VALUES ''' ||
+       u.spare4 || nvl2(u.spare4, nvl2(u.password, ';', ''), '') || u.password || ''';'
+from dba_users d join sys.user\$ u on u.user# = d.user_id
+where ${omitted} and d.authentication_type = 'PASSWORD' and (u.spare4 is not null or u.password is not null)
+and d.username not in ('SADMIN', 'GUESTCST', 'SIEBEL') order by 1;
+select 'ALTER USER "' || d.username || '" ACCOUNT LOCK;' from dba_users d
+where ${omitted} and d.account_status like '%LOCKED%' and d.username not in ('SADMIN', 'GUESTCST', 'SIEBEL') order by 1;
 select 'GRANT ' || privilege || ' TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
-from dba_sys_privs where common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC' order by 1;
+from dba_sys_privs where ${grants_omitted} and common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC' order by 1;
 select 'GRANT "' || granted_role || '" TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
-from dba_role_privs where common = 'YES' and grantee not like 'C##%' and granted_role not like 'C##%' and grantee <> 'PUBLIC' order by 1;
+from dba_role_privs where ${grants_omitted} and common = 'YES' and grantee not like 'C##%' and granted_role not like 'C##%' and grantee <> 'PUBLIC' order by 1;
 select 'GRANT ' || privilege || ' ON "' || owner || '"."' || table_name || '" TO "' || grantee || '"' || decode(grantable, 'YES', ' WITH GRANT OPTION') || ';'
-from dba_tab_privs where common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC'
+from dba_tab_privs where ${grants_omitted} and common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC'
 and type in ('TABLE', 'VIEW', 'SEQUENCE', 'PACKAGE', 'PROCEDURE', 'FUNCTION', 'TYPE') order by 1;
 select '-- TABLESPACE "' || tablespace_name || '"' from dba_tablespaces
 where contents = 'PERMANENT' and tablespace_name not in ('SYSTEM', 'SYSAUX') order by 1;
-select '-- complete' from dual;
+select '-- complete with passwords' from dual;
 SQL
-    if grep -qE '(ORA|SP2)-' "${grants}.part" || ! grep -qx -- '-- complete' "${grants}.part"; then
-        echo "ERROR: could not read the grants. Run the same command again."
-        grep -E '(ORA|SP2)-' "${grants}.part" | head -3; exit 1
+    if grep -qE '^(ORA|SP2)-' "${grants}.part" || ! grep -qx -- '-- complete with passwords' "${grants}.part"; then
+        echo "ERROR: could not read the accounts. Only SYS can read passwords, so check that EXPORT_USER is sys, then run the same command again."
+        grep -E '^(ORA|SP2)-' "${grants}.part" | head -3; rm -f "${grants}.part"; exit 1
     fi
     mv "${grants}.part" "$grants"
+    echo "    $(grep -c 'IDENTIFIED BY VALUES' "$grants" || true) password(s) saved as hashes. Keep ${NAME}_grants.sql private and delete it with the dump."
 fi
 
 files=$(sed -nE "s#^  .*/(${NAME}_[0-9]+\.dmp)\$#\1#p" "$log" | sort -u)

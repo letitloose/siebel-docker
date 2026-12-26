@@ -15,9 +15,9 @@ The import uses `FULL=Y` (not `SCHEMAS=SIEBEL`) so that DB accounts, roles, gran
 | `SADMIN` | `AI_USER_PWD` from `.env` |
 | `GUESTCST` | `SIEBEL_ANON_PWD` from `.env` |
 | `SIEBEL` | `SIEBEL_DB_PWD` from `.env`, or `AI_USER_PWD` if unset |
-| Any other user | None. The user cannot log in until you set one with `ALTER USER` |
+| Any other user | The same password as in the source database, if `<name>_grants.sql` is next to the dump. Otherwise none, and the user cannot log in until you set one with `ALTER USER` |
 
-**Grants missing from the dump:** when Siebel lives in the container root (`CDB$ROOT`), Data Pump also leaves out every grant made with `CONTAINER=ALL`, without a warning. `export-db.sh` saves these, and the list of tablespaces, in `<name>_grants.sql` next to the dump. Keep that file with the dump: the import applies the grants before loading tables, and puts tables from any tablespace it does not have in `SIEBEL_DATA`. If the file is missing, run the same `export-db.sh` command again. It adds the file without repeating the export.
+**Passwords and grants missing from the dump:** Data Pump gives no warning about any of this. It never exports the accounts above, and when Siebel lives in the container root (`CDB$ROOT`) it leaves out every account, with its password, and every grant made with `CONTAINER=ALL`. `export-db.sh` saves these, and the list of tablespaces, in `<name>_grants.sql` next to the dump. The import applies them before loading tables, and puts tables from any tablespace it does not have in `SIEBEL_DATA`. If the file is missing, run the same `export-db.sh` command again. It adds the file without repeating the export. The export must connect as `sys`, because no other account can read passwords. The file contains password hashes, so keep it private and delete it with the dump.
 
 ```
 Source DB (expdp FULL=Y)
@@ -57,6 +57,8 @@ EXPORT_USER=sys
 EXPORT_SLIM=true
 ```
 
+The script checks whether Siebel is in the container root or in a PDB and exports it correctly either way. If `EXPORT_CONNECT` points to the container but Siebel is in one of its PDBs, the script switches to that PDB and prints the connect string it used.
+
 Then run it inside `tmux`, so a dropped connection does not stop it:
 
 ```bash
@@ -70,7 +72,7 @@ Oracle writes the dump on the source server. The script then copies each file ov
 You need:
 
 - Port 1521 open from the instance to the database server
-- The `SYS` password for the source database. Oracle does not let `SYS` copy files between databases, so the script creates a temporary account, `SIEBEL_DUMP_COPY_TMP`, for the copy and drops it afterwards. That account can only read and write `EXPORT_DIR`, and it is never in the dump. `EXPORT_USER=system` also works and needs no temporary account
+- The `SYS` password for the source database. Oracle does not let `SYS` copy files between databases, so the script creates a temporary account, `SIEBEL_DUMP_COPY_TMP`, for the copy and drops it afterwards. That account can only read and write `EXPORT_DIR`, and it is never in the dump.
 - Enough free space for the whole dump on the source server (in `EXPORT_DIR`, default `DATA_PUMP_DIR`) and on the block volume
 
 **Finding the service name.** Siebel is not always in a PDB. In OCI dev it is in the container root. Connect to the root of the source as `SYS` and run:
@@ -215,7 +217,7 @@ Use your own path if `ORACLE_DATA_DIR` is set in `.env`. On OCI, a block volume 
 
 Read the listed errors and `impdp_siebel.log` in the dumps directory, fix the cause, then run `./scripts/reset.sh`.
 
-If there are many missing grants, tablespaces or skipped tables, check that `<name>_grants.sql` is next to the dump (see "Grants missing from the dump" above).
+If there are many missing grants, tablespaces or skipped tables, check that `<name>_grants.sql` is next to the dump (see "Passwords and grants missing from the dump" above).
 
 **Import fails with `ORA-01658: unable to create INITIAL extent for segment`**
 
