@@ -32,6 +32,23 @@ PAR
         exit 1
     fi
 
+    # export-db.sh saves the grants Data Pump leaves out when Siebel is in the container
+    # root. Skip those for accounts that every Oracle database already has.
+    saved_grants="$dumps/${DUMP_FILE%_%U.dmp}_grants.sql"
+    : > "$work/grants.sql"
+    if [ -s "$saved_grants" ]; then
+        printf '%s\n' "SET HEADING OFF FEEDBACK OFF PAGES 0 TRIMSPOOL ON" "WHENEVER SQLERROR EXIT FAILURE" \
+            "SELECT '\"' || username || '\"' FROM dba_users UNION SELECT '\"' || role || '\"' FROM dba_roles;" "EXIT" > "$work/existing.sql"
+        if ! sqlplus -s "$connect" @"$work/existing.sql" > "$work/existing"; then
+            echo "ERROR: could not list the existing accounts"; cat "$work/existing"; exit 1
+        fi
+        awk -F'"' 'NR == FNR { have[$2]; next }
+            /^ALTER USER/ { who = $2 }
+            /^GRANT/      { who = $(NF-1) }
+            /^(ALTER USER|GRANT)/ && !(who in have)' "$work/existing" "$saved_grants" > "$work/grants.sql"
+        cat "$work/grants.sql" >> "$dumps/account_scan.sql"
+    fi
+
     names() { grep -oE "$1" "$dumps/account_scan.sql" | grep -oE '"[^"]+"' | tr -d '"' | sort -u; }
     names '^ *CREATE USER "[^"]+"'              > "$work/defined_users"
     names '^ *CREATE ROLE "[^"]+"'              > "$work/defined_roles"
@@ -62,7 +79,7 @@ BEGIN
 END;
 /
 SQL
-        comm -23 "$work/users" "$work/defined_users" | while read -r u; do
+        comm -23 "$work/users" "$work/defined_users" | while IFS= read -r u; do
             case "$u" in
                 SADMIN)   pwd="${AI_USER_PWD}" ;;
                 GUESTCST) pwd="${SIEBEL_ANON_PWD}" ;;
@@ -71,7 +88,7 @@ SQL
             esac
             echo "EXEC sys.tmp_create_account('USER', '${u}', '${pwd//\'/\'\'}')"
         done
-        comm -23 "$work/roles" "$work/defined_roles" | while read -r r; do
+        comm -23 "$work/roles" "$work/defined_roles" | while IFS= read -r r; do
             echo "EXEC sys.tmp_create_account('ROLE', '${r}')"
         done
         echo "DROP PROCEDURE sys.tmp_create_account;"
@@ -86,6 +103,17 @@ SQL
         echo "ERROR: failed to create accounts"
         grep -v 'created user' "$work/create.out"
         exit 1
+    fi
+
+    if [ -s "$work/grants.sql" ]; then
+        { echo "SET FEEDBACK OFF DEFINE OFF ECHO ON"; cat "$work/grants.sql"; echo "EXIT"; } > "$work/apply.sql"
+        sqlplus -s "$connect" @"$work/apply.sql" > "$work/apply.out" 2>&1
+        echo "    applied $(grep -c '^GRANT' "$work/grants.sql") grant(s) saved by export-db.sh"
+        if grep -qE '(ORA|SP2)-' "$work/apply.out"; then
+            echo "WARNING: some saved grants failed:"
+            grep -B3 -E '(ORA|SP2)-' "$work/apply.out" | head -60
+            grep -oE '(ORA|SP2)-.*' "$work/apply.out" | sort | uniq -c | sed 's/$/ (applying saved grants)/' >> "$IMPORT_PROBLEMS"
+        fi
     fi
 )
 

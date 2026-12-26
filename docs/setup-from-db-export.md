@@ -8,7 +8,7 @@ How to clone an existing Siebel environment by exporting the database, then impo
 
 The import uses `FULL=Y` (not `SCHEMAS=SIEBEL`) so that DB accounts, roles, grants, and password hashes come from the dump.
 
-**Accounts missing from the dump:** Data Pump never exports accounts flagged `oracle_maintained = 'Y'`, even with `FULL=Y`. In our databases that includes `SIEBEL`, `SADMIN`, `GUESTCST`, `SSE_ROLE` and `TBLO_ROLE`. Their grants are exported, so `02-create-missing-accounts.sh` reads the account names from the dump and creates whatever is missing before the import. No change to the export is needed. The recreated accounts get these passwords:
+**Accounts missing from the dump:** Data Pump never exports accounts flagged `oracle_maintained = 'Y'`, even with `FULL=Y`. In our databases that includes `SIEBEL`, `SADMIN`, `GUESTCST`, `SSE_ROLE` and `TBLO_ROLE`. Their grants are exported, so `02-create-missing-accounts.sh` reads the account names from the dump and creates whatever is missing before the import. The recreated accounts get these passwords:
 
 | Account | Password |
 | --- | --- |
@@ -16,6 +16,8 @@ The import uses `FULL=Y` (not `SCHEMAS=SIEBEL`) so that DB accounts, roles, gran
 | `GUESTCST` | `SIEBEL_ANON_PWD` from `.env` |
 | `SIEBEL` | `SIEBEL_DB_PWD` from `.env`, or `AI_USER_PWD` if unset |
 | Any other user | None. The user cannot log in until you set one with `ALTER USER` |
+
+**Grants missing from the dump:** when Siebel lives in the container root (`CDB$ROOT`), Data Pump also leaves out every grant made with `CONTAINER=ALL`, without a warning. `export-db.sh` saves these, and the list of tablespaces, in `<name>_grants.sql` next to the dump. Keep that file with the dump: the import applies the grants before loading tables, and puts tables from any tablespace it does not have in `SIEBEL_DATA`. If the file is missing, run the same `export-db.sh` command again. It adds the file without repeating the export.
 
 ```
 Source DB (expdp FULL=Y)
@@ -138,7 +140,7 @@ docker compose logs -f oracle19c
 On a new database these setup scripts run in order:
 
 1. `01-setup.sh` creates the directory object and tablespaces (`SIEBEL_DATA`, `SIEBEL_INDEX`, `SIEBEL_CLONE_DATA`)
-2. `02-create-missing-accounts.sh` creates users and roles the dump references but does not define
+2. `02-create-missing-accounts.sh` creates users and roles the dump references but does not define, and applies `<name>_grants.sql` if there is one
 3. `02-import.sh` runs the full import, remapping `SIEBEL_DATA_JCBAUSHEMA` and `SIEBEL_ETL_DATA` to `SIEBEL_DATA`, then checks the log
 4. `03-post-import.sh` switches `ON COMMIT` materialized views to `ON DEMAND`
 
@@ -212,6 +214,8 @@ Use your own path if `ORACLE_DATA_DIR` is set in `.env`. On OCI, a block volume 
 **Bootstrap says the import lost data or grants**
 
 Read the listed errors and `impdp_siebel.log` in the dumps directory, fix the cause, then run `./scripts/reset.sh`.
+
+If there are many missing grants, tablespaces or skipped tables, check that `<name>_grants.sql` is next to the dump (see "Grants missing from the dump" above).
 
 **Import fails with `ORA-01658: unable to create INITIAL extent for segment`**
 

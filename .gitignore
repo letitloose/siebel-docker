@@ -3,6 +3,7 @@ oracle-data*/
 .vscode/
 data/dumps/*.dmp
 data/dumps/*.log
+data/dumps/*.sql
 data/webroot/
 software/instantclient/*.rpm
 software/Siebel_Enterprise_Server/

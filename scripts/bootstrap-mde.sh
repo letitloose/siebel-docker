@@ -157,6 +157,8 @@ if docker compose exec -T oracle19c test -s /opt/oracle/oradata/import_problems.
     echo "ERROR: the import lost data or grants:" >&2
     docker compose exec -T oracle19c cat /opt/oracle/oradata/import_problems.txt >&2
     echo "Fix the cause and run scripts/reset.sh. Log: impdp_siebel.log in the dumps directory." >&2
+    echo "If none of it matters, accept it and continue with:" >&2
+    echo "  docker compose exec oracle19c rm /opt/oracle/oradata/import_problems.txt && ./scripts/bootstrap-mde.sh" >&2
     exit 1
 fi
 check_login() {

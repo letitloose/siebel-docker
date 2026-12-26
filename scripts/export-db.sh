@@ -166,6 +166,33 @@ SQL
     fi
 fi
 
+# Data Pump silently leaves out grants made for all containers, which is how accounts in
+# the container root normally get theirs. The import applies this file before loading tables,
+# and uses the tablespace list to redirect tables whose tablespace it does not have.
+grants="${dumps}/${NAME}_grants.sql"
+if [ "$con" = 'CDB$ROOT' ] && [ ! -s "$grants" ]; then
+    echo "==> Saving the grants that Data Pump leaves out"
+    source_sql > "${grants}.part" << 'SQL' || true
+select 'ALTER USER "' || username || '" DEFAULT ROLE ALL;' from dba_users
+where username not like 'C##%' order by 1;
+select 'GRANT ' || privilege || ' TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
+from dba_sys_privs where common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC' order by 1;
+select 'GRANT "' || granted_role || '" TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
+from dba_role_privs where common = 'YES' and grantee not like 'C##%' and granted_role not like 'C##%' and grantee <> 'PUBLIC' order by 1;
+select 'GRANT ' || privilege || ' ON "' || owner || '"."' || table_name || '" TO "' || grantee || '"' || decode(grantable, 'YES', ' WITH GRANT OPTION') || ';'
+from dba_tab_privs where common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC'
+and type in ('TABLE', 'VIEW', 'SEQUENCE', 'PACKAGE', 'PROCEDURE', 'FUNCTION', 'TYPE') order by 1;
+select '-- TABLESPACE "' || tablespace_name || '"' from dba_tablespaces
+where contents = 'PERMANENT' and tablespace_name not in ('SYSTEM', 'SYSAUX') order by 1;
+select '-- complete' from dual;
+SQL
+    if grep -qE '(ORA|SP2)-' "${grants}.part" || ! grep -qx -- '-- complete' "${grants}.part"; then
+        echo "ERROR: could not read the grants. Run the same command again."
+        grep -E '(ORA|SP2)-' "${grants}.part" | head -3; exit 1
+    fi
+    mv "${grants}.part" "$grants"
+fi
+
 files=$(sed -nE "s#^  .*/(${NAME}_[0-9]+\.dmp)\$#\1#p" "$log" | sort -u)
 [ -n "$files" ] || { echo "ERROR: no dump files listed in the export log"; exit 1; }
 

@@ -31,18 +31,44 @@ LOGFILE=impdp_siebel.log
 PARALLEL=${IMPORT_PARALLEL:-1}
 EOF
 
+# Tables in a tablespace that does not exist here would be skipped, so put them in SIEBEL_DATA.
+SAVED_GRANTS="/opt/oracle/dumps/${DUMP_FILE%_%U.dmp}_grants.sql"
+if [ -s "$SAVED_GRANTS" ]; then
+    sqlplus -s "sys/\"${ORACLE_PWD}\"@//localhost:1521/ORCLPDB1 as sysdba" > /tmp/tablespaces << 'SQL'
+SET HEADING OFF FEEDBACK OFF PAGES 0 TRIMSPOOL ON
+SELECT tablespace_name FROM dba_tablespaces;
+SQL
+    sed -n 's/^-- TABLESPACE "\(.*\)"$/\1/p' "$SAVED_GRANTS" | grep -vxF -f /tmp/tablespaces \
+        | grep -vxE 'SIEBEL_DATA_JCBAUSHEMA|SIEBEL_ETL_DATA' | while IFS= read -r ts; do
+        echo "    Tablespace ${ts} does not exist here; using SIEBEL_DATA"
+        echo "REMAP_TABLESPACE=${ts}:SIEBEL_DATA" >> /tmp/impdp.par
+    done
+    rm -f /tmp/tablespaces
+fi
+
 rm -f /opt/oracle/dumps/impdp_siebel.log
 impdp parfile=/tmp/impdp.par
 rm -f /tmp/impdp.par
 
-# Missing accounts (01917/01918/01919/01435), objects skipped for lack of privileges
-# (31685) and table data that failed to load (31693). Other errors are only reported.
+# Everything that was not imported counts as a problem, except accounts and profiles of
+# the container root (C##), which cannot exist in a PDB. "Already exists" (31684) and
+# "compilation warnings" (39082) lose nothing.
 IMPORT_LOG=/opt/oracle/dumps/impdp_siebel.log
 if ! grep -q '^Job .* completed' "$IMPORT_LOG"; then
     echo "The import did not run to completion" >> "$IMPORT_PROBLEMS"
 fi
-grep -E 'ORA-(01917|01918|01919|01435|31685|31693)' "$IMPORT_LOG" | grep -v 'C##' \
-    | cut -c1-160 | sort | uniq -c | sort -rn | head -20 >> "$IMPORT_PROBLEMS"
+awk '
+    function count(what) { n[what]++ }
+    # The line after ORA-39083 gives the reason; the rest of that message adds nothing.
+    failed != "" { count(failed " not created: " substr($0, 1, 110)); failed = ""; same = 1; next }
+    same && /^ORA-/ && !/^ORA-(39|31)/ { next }
+    { same = 0 }
+    /^ORA-/ && /C##/ { next }
+    /^ORA-39083/ { failed = $0; sub(/^.*Object type /, "", failed); sub(/[: ].*/, "", failed); next }
+    /^ORA-39112/ { count("dependent objects skipped because their table or view failed"); next }
+    /^ORA-(01435|01917|01918|01919|31625|31685|31693|39171|39126|39014|39029)/ { count(substr($0, 1, 160)) }
+    END { for (w in n) printf "%7d %s\n", n[w], w }
+' "$IMPORT_LOG" | sort -rn | head -40 >> "$IMPORT_PROBLEMS"
 
 echo "==> Import finished. Log: ${IMPORT_LOG}"
 grep -oE 'ORA-[0-9]+' "$IMPORT_LOG" | sort | uniq -c | sort -rn
