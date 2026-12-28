@@ -235,7 +235,7 @@ Expected: `SIEBEL_VERSION=24.9.0.0.0`.
 To stop all containers (data is preserved):
 
 ```bash
-docker compose stop
+./scripts/stop.sh
 ```
 
 To start them again without rebuilding or re-bootstrapping:

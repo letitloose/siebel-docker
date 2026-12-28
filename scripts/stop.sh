@@ -114,5 +114,8 @@ else
 fi
 
 echo "==> Stopping containers"
-docker compose stop mde oracle19c
+# Siebel is already down, and the container's shell ignores the stop signal, so do not wait for it.
+docker compose stop -t 5 mde
+# Oracle shuts down cleanly on the stop signal, but can need longer than Docker's default 10 s.
+docker compose stop -t 300 oracle19c
 echo "    All stopped."

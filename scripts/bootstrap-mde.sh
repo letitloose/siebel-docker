@@ -64,9 +64,9 @@ wait_for_deployed() {
     local attempt=0
     echo "Waiting for ${path} to report Deployed..."
     while true; do
-        local response
-        response=$(curl -sk --max-time 30 "${MDE_URL}${path}" --user "$AUTH")
-        local curl_exit=$?
+        # A slow reply must not end the script, so keep curl's exit code instead.
+        local response curl_exit=0
+        response=$(curl -sk --max-time 30 "${MDE_URL}${path}" --user "$AUTH") || curl_exit=$?
         local ts
         ts=$(date '+%H:%M:%S')
         echo "[${ts}] attempt=${attempt} curl_exit=${curl_exit} response=${response}"
@@ -515,7 +515,7 @@ while true; do
     # ?SWECmd=Start actually hits an OM. When an OM is ready it returns the Open UI
     # login page whose body has class "siebui-login-body". Error/loading pages don't.
     http_out=$(curl -sk --max-time 30 -w '\n%{http_code}' \
-        "https://localhost:4443/siebel/app/publicsector/${SIEBEL_PRIMARY_LANG}?SWECmd=Start" 2>/dev/null)
+        "https://localhost:4443/siebel/app/publicsector/${SIEBEL_PRIMARY_LANG}?SWECmd=Start" 2>/dev/null) || true
     status=$(printf '%s' "$http_out" | tail -n1)
     body=$(printf '%s' "$http_out" | head -n -1)
     if [ "$status" = "200" ] && echo "$body" | grep -qi "siebui-login-body"; then
