@@ -70,9 +70,9 @@ if docker compose exec -T mde true 2>/dev/null; then
          source /siebel/mde/siebsrvr/siebenv.sh 2>/dev/null
          /siebel/mde/siebsrvr/bin/stop_server -e ${SIEBEL_ENTERPRISE} siebses1 2>&1 || true
          mwadm stop 2>&1 || true" \
-        "pkill -9 -f 'siebsvc.*siebsrvr' 2>/dev/null
+        "pkill -9 -f '[s]iebsvc.*siebsrvr' 2>/dev/null
          mwadm stop 2>/dev/null
-         pkill -9 -f 'watchdog.*siebsrvr' 2>/dev/null
+         pkill -9 -f '[w]atchdog.*siebsrvr' 2>/dev/null
          source ~/.bash_profile 2>/dev/null
          source /siebel/mde/siebsrvr/siebenv.sh 2>/dev/null
          timeout 30 /siebel/mde/siebsrvr/bin/stop_server -f -e ${SIEBEL_ENTERPRISE} siebses1 2>/dev/null || true"
@@ -81,10 +81,11 @@ if docker compose exec -T mde true 2>/dev/null; then
     # mwadm stop without -f exits 2 if processes are registered, skipping the file deletion.
     # Force-kill the watchdog and delete the file now so PID recycling can't cause
     # "already running" on the next startup.
+    # The [x] in each pattern stops pkill matching (and killing) the shell that runs it.
     docker compose exec -T mde bash -c '
-        pkill -9 -f "watchdog.*siebsrvr" 2>/dev/null || true
-        pkill -9 -f "mwrpcss.*siebsrvr" 2>/dev/null || true
-        pkill -9 -f "regss.*siebsrvr" 2>/dev/null || true
+        pkill -9 -f "[w]atchdog.*siebsrvr" 2>/dev/null || true
+        pkill -9 -x mwrpcss 2>/dev/null || true
+        pkill -9 -x regss 2>/dev/null || true
         rm -f /siebel/mde/siebsrvr/mw/.mw/core_data/*/watchdog.keepalive 2>/dev/null || true
     ' 2>/dev/null || true
 
@@ -93,21 +94,21 @@ if docker compose exec -T mde true 2>/dev/null; then
         "source ~/.bash_profile 2>/dev/null
          source /siebel/mde/applicationcontainer_external/bin/setenv.sh 2>/dev/null
          /siebel/mde/applicationcontainer_external/bin/shutdown.sh 2>&1" \
-        "pkill -9 -f 'applicationcontainer_external' 2>/dev/null; true"
+        "pkill -9 -f '[a]pplicationcontainer_external' 2>/dev/null; true"
 
     echo "==> Stopping Cloud Gateway (internal Tomcat) — grace period: 30s"
     graceful_stop "Cloud Gateway" 30 \
         "source ~/.bash_profile 2>/dev/null
          source /siebel/mde/applicationcontainer_internal/bin/setenv.sh 2>/dev/null
          /siebel/mde/applicationcontainer_internal/bin/shutdown.sh 2>&1" \
-        "pkill -9 -f 'applicationcontainer_internal' 2>/dev/null; true"
+        "pkill -9 -f '[a]pplicationcontainer_internal' 2>/dev/null; true"
 
     echo "==> Stopping Gateway Server (Name Server + ZooKeeper) — grace period: 30s"
     graceful_stop "Gateway Server" 30 \
         "source ~/.bash_profile 2>/dev/null
          source /siebel/mde/gtwysrvr/siebenv.sh 2>/dev/null
          /siebel/mde/gtwysrvr/bin/stop_ns 2>&1" \
-        "pkill -9 -f 'siebsvc.*gtwyns' 2>/dev/null; true"
+        "pkill -9 -f '[s]iebsvc.*gtwyns' 2>/dev/null; true"
 else
     echo "    MDE container not running — skipping service shutdown."
 fi

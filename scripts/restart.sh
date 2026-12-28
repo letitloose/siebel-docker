@@ -95,14 +95,20 @@ echo "==> Starting Siebel Server — expect ~30 s"
 # it. start_server will say "already running" and exit 0; we verify the process exists.
 echo "    Launching Siebel Server (no-op if already auto-started by gtwysrvr)..."
 docker compose exec -T --workdir /config mde bash ./start_02_siebsrvr.sh
-echo "    Verifying siebsvc process is running..."
-siebsvc_pid=$(docker compose exec -T mde bash -c \
-    "pgrep -f 'siebsvc.*siebsrvr' 2>/dev/null | head -1" 2>/dev/null | tr -d '[:space:]')
-if [ -z "$siebsvc_pid" ]; then
-    echo "    ERROR: siebsvc not running after start_server — start_server may have failed silently."
-    echo "    Check: docker compose exec mde bash -c 'ls -lt /siebel/mde/siebsrvr/log/'"
+# The [s] stops pgrep matching the shell that runs it, which would always look like success.
+siebsvc_running() {
+    docker compose exec -T mde pgrep -f '[s]iebsvc.*siebsrvr' 2>/dev/null | head -1 | tr -d '[:space:]'
+}
+siebsvc_stopped() {
+    echo "    ERROR: the Siebel Server process is not running, so waiting will not help."
+    echo "    Check the logs before restarting (a restart deletes them):"
+    echo "      docker compose exec mde bash -c 'ls -lt /siebel/mde/siebsrvr/log; tail -50 /siebel/mde/siebsrvr/log/*.log'"
     exit 1
-fi
+}
+echo "    Verifying siebsvc stays up for 20 s..."
+sleep 20
+siebsvc_pid=$(siebsvc_running || true)
+[ -n "$siebsvc_pid" ] || siebsvc_stopped
 echo "    siebsvc is running (PID ${siebsvc_pid})."
 
 echo "==> Starting external Tomcat (Application Interface) — expect ~45 s"
@@ -142,6 +148,7 @@ while true; do
     if [ "$status" = "200" ] && echo "$body" | grep -qi "siebui-login-body"; then
         break
     fi
+    [ -n "$(siebsvc_running || true)" ] || siebsvc_stopped
     elapsed=$(( $(date +%s) - om_wait_start ))
     mins=$(( elapsed / 60 ))
     secs=$(( elapsed % 60 ))

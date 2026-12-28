@@ -110,11 +110,11 @@ check_proc() {
     fi
 }
 
-check_proc "Zookeeper registry"         "QuorumPeerMain"
-check_proc "Gateway Name Server"        "gtwyns"
-check_proc "Siebel Server (siebsrvr)"   "siebsvc.*siebsrvr"
-check_proc "Internal Tomcat (CGW API)"  "applicationcontainer_internal"
-check_proc "External Tomcat (SAI/UI)"   "applicationcontainer_external"
+check_proc "Zookeeper registry"         "[Q]uorumPeerMain"
+check_proc "Gateway Name Server"        "[g]twyns"
+check_proc "Siebel Server (siebsrvr)"   "[s]iebsvc.*siebsrvr"
+check_proc "Internal Tomcat (CGW API)"  "[a]pplicationcontainer_internal"
+check_proc "External Tomcat (SAI/UI)"   "[a]pplicationcontainer_external"
 
 # ── 6. Siebel component status via srvrmgr ────────────────────────────────────
 section "6. Siebel component status (srvrmgr)"
