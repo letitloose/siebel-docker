@@ -17,7 +17,7 @@ The import uses `FULL=Y` (not `SCHEMAS=SIEBEL`) so that DB accounts, roles, gran
 | `SIEBEL` | `SIEBEL_DB_PWD` from `.env`, or `AI_USER_PWD` if unset |
 | Any other user | The same password as in the source database, if `<name>_grants.sql` is next to the dump. Otherwise none, and the user cannot log in until you set one with `ALTER USER` |
 
-**Passwords and grants missing from the dump:** Data Pump gives no warning about any of this. It never exports the accounts above, and when Siebel lives in the container root (`CDB$ROOT`) it leaves out every account, with its password, and every grant made with `CONTAINER=ALL`. `export-db.sh` saves these, and the list of tablespaces, in `<name>_grants.sql` next to the dump. The import applies them before loading tables, and puts tables from any tablespace it does not have in `SIEBEL_DATA`. If the file is missing, run the same `export-db.sh` command again. It adds the file without repeating the export. The export must connect as `sys`, because no other account can read passwords. The file contains password hashes, so keep it private and delete it with the dump.
+**Passwords and grants missing from the dump:** Data Pump gives no warning about any of this. It never exports the accounts above, and when Siebel lives in the container root (`CDB$ROOT`) it leaves out every account, with its password, and every grant made with `CONTAINER=ALL`. `export-db.sh` saves these, and the list of tablespaces, in `<name>_grants.sql` next to the dump. The import applies them before loading tables, and puts tables from any tablespace it does not have in `SIEBEL_DATA`. If the file is missing, run the same `export-db.sh` command again. It adds the file without repeating the export. The export connects `AS SYSDBA`, because nothing less can read passwords. The file contains password hashes, so keep it private and delete it with the dump.
 
 ```
 Source DB (expdp FULL=Y)
@@ -72,18 +72,53 @@ Oracle writes the dump on the source server. The script then copies each file ov
 You need:
 
 - Port 1521 open from the instance to the database server
-- The `SYS` password for the source database. Oracle does not let `SYS` copy files between databases, so the script creates a temporary account, `SIEBEL_DUMP_COPY_TMP`, for the copy and drops it afterwards. That account can only read and write `EXPORT_DIR`, and it is never in the dump.
+- An account on the source database that can connect `AS SYSDBA`: `SYS`, or your own if it has that privilege. Set it as `EXPORT_USER`. Oracle does not let SYSDBA connections copy files between databases, so the script creates a temporary account, `SIEBEL_DUMP_COPY_TMP`, for the copy and drops it afterwards. That account can only read and write `EXPORT_DIR`, and it is never in the dump.
 - Enough free space for the whole dump on the source server (in `EXPORT_DIR`, default `DATA_PUMP_DIR`) and on the block volume
 
-**Finding the service name.** Siebel is not always in a PDB. In OCI dev it is in the container root. Connect to the root of the source as `SYS` and run:
+#### Finding the service name
+
+You need one working connection first. In the OCI Console, open the source database, choose **DB Connection** and copy the **Easy Connect** string (`host:1521/service-name`). An existing connection in a SQL tool works too.
+
+Connect `AS SYSDBA` and list the services:
+
+```sql
+select con_id, network_name from v$services where network_name is not null;
+```
+
+Then check which container Siebel is in. It is not always a PDB: in OCI dev it is in the container root.
 
 ```sql
 select c.con_id, c.name from cdb_tables t join v$containers c on c.con_id = t.con_id
 where t.owner = 'SIEBEL' and t.table_name = 'S_EVT_ACT';
-select con_id, network_name from v$services where network_name is not null;
 ```
 
-Use a service with the same `con_id` as Siebel, adding the database domain if the name has none. From the root, accounts whose names start with `C##` do not come across, because a PDB cannot hold them.
+Use a service with the same `con_id` as Siebel. If there are several, use the full name that includes a domain (`something.paas.oracle.com`). If none has a domain, add the database's own (`select value from v$parameter where name = 'db_domain'`). From a PDB both queries show only that PDB; from the root they show every container.
+
+If the root is the only connection you have, use it. The export script finds the PDB that contains Siebel, and asks you to choose only if there is more than one.
+
+Accounts whose names start with `C##` do not come across from the root, because a PDB cannot hold them.
+
+#### Testing the connection
+
+Before exporting, confirm that this is the database you mean to copy, not the live one:
+
+```sql
+select sys_context('userenv','con_name') pdb, sys_context('userenv','db_unique_name') db,
+       sys_context('userenv','server_host') server from dual;
+```
+
+Set `EXPORT_CONNECT` in `.env`, then test it from the instance. The firewall rules block every outside address except the one in `EXPORT_CONNECT`, so apply them again first:
+
+```bash
+./scripts/block-outbound.sh
+set -a; source .env; set +a
+docker compose exec oracle19c sqlplus "${EXPORT_USER}@${EXPORT_CONNECT} as sysdba"
+```
+
+- `ORA-12514`: the host is right but the service name is wrong.
+- A hang or timeout: the instance cannot reach the server on port 1521. Check the OCI network rules.
+
+#### Export options
 
 Set `EXPORT_PARALLEL=4` to use more workers. Use `--local` to export the local Docker database while `EXPORT_CONNECT` is set.
 

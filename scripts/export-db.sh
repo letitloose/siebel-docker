@@ -70,17 +70,13 @@ local_sql() { { echo "set heading off feedback off pages 0 lines 4000 trimspool 
 
 COPY_USER=SIEBEL_DUMP_COPY_TMP
 if [ -n "$EXPORT_CONNECT" ]; then
-    login="${EXPORT_USER}/\"${EXPORT_PWD}\"@${EXPORT_CONNECT}"
-    par_login="$login"
-    link_user=$EXPORT_USER link_pwd=$EXPORT_PWD
-    if [ "${EXPORT_USER,,}" = sys ]; then
-        login="${login} as sysdba"
-        par_login="'${login}'"
-        # Oracle does not allow SYS over a database link, so the copy uses a temporary
-        # account. It is created after the export, so it is never in the dump.
-        link_user=$COPY_USER
-        link_pwd="Qz7#_Xk9$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-    fi
+    # Connecting as SYSDBA makes any account act as SYS, which reading passwords requires.
+    login="${EXPORT_USER}/\"${EXPORT_PWD}\"@${EXPORT_CONNECT} as sysdba"
+    par_login="'${login}'"
+    # Oracle does not allow SYSDBA over a database link, so the copy uses a temporary
+    # account. It is created after the export, so it is never in the dump.
+    link_user=$COPY_USER
+    link_pwd="Qz7#_Xk9$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
     source_name="$EXPORT_CONNECT"
     dir=$EXPORT_DIR
     # The login is sent on standard input so the password never shows in the process list.
@@ -105,7 +101,7 @@ SQL
 read_source
 field() { sed -n "s/^$1=//p" <<< "$info" | head -1; }
 con=$(field CON)
-[ -n "$con" ] || { echo "ERROR: could not connect to ${source_name}:"; echo "$info" | grep -E '(ORA|TNS|SP2)-' | head -3; exit 1; }
+[ -n "$con" ] || { echo "ERROR: could not connect to ${source_name}${EXPORT_CONNECT:+ as ${EXPORT_USER} (as sysdba)}:"; echo "$info" | grep -E '(ORA|TNS|SP2)-' | head -3; exit 1; }
 # Siebel can be in the container root or in a PDB. If this is the root and Siebel is in one
 # of its PDBs, connect to that PDB instead.
 if [ -n "$EXPORT_CONNECT" ] && [ "$con" = 'CDB$ROOT' ] && [ "$(field SIEBEL)" != 3 ]; then
@@ -132,6 +128,10 @@ SQL
         con=$(field CON)
         [ -n "$con" ] || { echo "ERROR: could not connect to ${source_name}:"; echo "$info" | grep -E '(ORA|TNS|SP2)-' | head -3; exit 1; }
     fi
+fi
+if [ -z "$(field SIEBEL)" ]; then
+    echo "ERROR: connected to ${con} on $(field HOST), but could not look up its tables:"
+    echo "$info" | grep -E '(ORA|SP2)-' | head -3; exit 1
 fi
 [ "$(field SIEBEL)" = 3 ] || { echo "ERROR: ${con} on $(field HOST) does not contain the Siebel tables. Siebel may be in another PDB, or in the container root."; exit 1; }
 # Accounts created in the container root must have this prefix.
@@ -229,7 +229,7 @@ where contents = 'PERMANENT' and tablespace_name not in ('SYSTEM', 'SYSAUX') ord
 select '-- complete with passwords' from dual;
 SQL
     if grep -qE '^(ORA|SP2)-' "${grants}.part" || ! grep -qx -- '-- complete with passwords' "${grants}.part"; then
-        echo "ERROR: could not read the accounts. Only SYS can read passwords, so check that EXPORT_USER is sys, then run the same command again."
+        echo "ERROR: could not read the accounts. Fix the cause, then run the same command again."
         grep -E '^(ORA|SP2)-' "${grants}.part" | head -3; rm -f "${grants}.part"; exit 1
     fi
     mv "${grants}.part" "$grants"
