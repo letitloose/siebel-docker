@@ -4,7 +4,9 @@ oracle-data*/
 data/dumps/*.dmp
 data/dumps/*.log
 data/dumps/*.sql
+data/dumps/*.list
 data/webroot/
+data/db-snapshots/
 software/instantclient/*.rpm
 software/Siebel_Enterprise_Server/
 

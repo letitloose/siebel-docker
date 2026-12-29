@@ -52,7 +52,8 @@ rm -f /tmp/impdp.par
 
 # Everything that was not imported counts as a problem, except accounts and profiles of
 # the container root (C##), which cannot exist in a PDB. "Already exists" (31684) and
-# "compilation warnings" (39082) lose nothing.
+# "compilation warnings" (39082) lose nothing. Neither do grants that involve an account
+# left out of the export.
 IMPORT_LOG=/opt/oracle/dumps/impdp_siebel.log
 if ! grep -q '^Job .* completed' "$IMPORT_LOG"; then
     echo "The import did not run to completion" >> "$IMPORT_PROBLEMS"
@@ -61,10 +62,17 @@ fi
 if ! grep -q '^\. \. imported' "$IMPORT_LOG"; then
     echo "No tables were imported. $(grep '^ORA-' "$IMPORT_LOG" | head -3 | tr '\n' ' ')" >> "$IMPORT_PROBLEMS"
 fi
+touch "$LEFT_OUT"
 awk '
+    FILENAME == ARGV[1] { left_out[$0]; next }
+    function expected(line,   word, i, n) {
+        n = split(line, word, /[^A-Za-z0-9_$#]+/)
+        for (i = 1; i <= n; i++) if (word[i] in left_out) return 1
+        return line ~ /C##/
+    }
     function count(what) { n[what]++ }
     # The line after ORA-39083 gives the reason; the rest of that message adds nothing.
-    failed != "" { if (!/C##/) count(failed " not created: " substr($0, 1, 110)); failed = ""; same = 1; next }
+    failed != "" { if (!expected($0)) count(failed " not created: " substr($0, 1, 110)); failed = ""; same = 1; next }
     same && /^ORA-/ && !/^ORA-(39|31)/ { next }
     { same = 0 }
     /^ORA-/ && /C##/ { next }
@@ -72,7 +80,13 @@ awk '
     /^ORA-39112/ { count("dependent objects skipped because their table or view failed"); next }
     /^ORA-(01435|01917|01918|01919|31625|31685|31693|39171|39126|39014|39029)/ { count(substr($0, 1, 160)) }
     END { for (w in n) printf "%7d %s\n", n[w], w }
-' "$IMPORT_LOG" | sort -rn | head -40 >> "$IMPORT_PROBLEMS"
+' "$LEFT_OUT" "$IMPORT_LOG" | sort -rn | head -40 >> "$IMPORT_PROBLEMS"
+
+PERMISSIONS="/opt/oracle/dumps/${DUMP_FILE%_%U.dmp}_permissions.list"
+if [ -s "$PERMISSIONS" ]; then
+    echo "==> Restoring grants that Data Pump dropped"
+    restore_missing_grants "$PERMISSIONS" || echo "Some grants could not be restored. Run scripts/compare-grants.sh to list them" >> "$IMPORT_PROBLEMS"
+fi
 
 echo "==> Import finished. Log: ${IMPORT_LOG}"
 grep -oE 'ORA-[0-9]+' "$IMPORT_LOG" | sort | uniq -c | sort -rn

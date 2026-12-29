@@ -17,7 +17,7 @@ The import uses `FULL=Y` (not `SCHEMAS=SIEBEL`) so that DB accounts, roles, gran
 | `SIEBEL` | `SIEBEL_DB_PWD` from `.env`, or `AI_USER_PWD` if unset |
 | Any other user | The same password as in the source database, if `<name>_grants.sql` is next to the dump. Otherwise none, and the user cannot log in until you set one with `ALTER USER` |
 
-**Passwords and grants missing from the dump:** Data Pump gives no warning about any of this. It never exports the accounts above, and when Siebel lives in the container root (`CDB$ROOT`) it leaves out every account, with its password, and every grant made with `CONTAINER=ALL`. `export-db.sh` saves these, and the list of tablespaces, in `<name>_grants.sql` next to the dump. The import applies them before loading tables, and puts tables from any tablespace it does not have in `SIEBEL_DATA`. If the file is missing, run the same `export-db.sh` command again. It adds the file without repeating the export. The export connects `AS SYSDBA`, because nothing less can read passwords. The file contains password hashes, so keep it private and delete it with the dump.
+**Passwords and grants missing from the dump:** Data Pump gives no warning about any of this. It never exports the accounts above, and when Siebel lives in the container root (`CDB$ROOT`) it leaves out every account with its password. It can also drop some grants in any database. `export-db.sh` saves the accounts, passwords and tablespace names in `<name>_grants.sql` next to the dump, and a list of every grant in `<name>_permissions.list`. The import applies them before loading tables, adds back any grant that is still missing afterwards, and puts tables from any tablespace it does not have in `SIEBEL_DATA`. If either file is missing, run the same `export-db.sh` command again. It adds the file without repeating the export. The export connects `AS SYSDBA`, because nothing less can read passwords. The files contain password hashes and account names, so keep them private and delete them with the dump.
 
 ```
 Source DB (expdp FULL=Y)
@@ -178,8 +178,8 @@ docker compose logs -f oracle19c
 On a new database these setup scripts run in order, after `00-tune-*.sh` sets memory and optimizer options and `00-upgrade-timezone.sh` installs the newest time zone data (without it, Oracle refuses dumps from more recently patched databases):
 
 1. `01-setup.sh` creates the directory object and tablespaces (`SIEBEL_DATA`, `SIEBEL_INDEX`, `SIEBEL_CLONE_DATA`)
-2. `02-create-missing-accounts.sh` creates users and roles the dump references but does not define, and applies `<name>_grants.sql` if there is one
-3. `02-import.sh` runs the full import, remapping `SIEBEL_DATA_JCBAUSHEMA` and `SIEBEL_ETL_DATA` to `SIEBEL_DATA`, then checks the log
+2. `02-create-missing-accounts.sh` creates users and roles the dump references but does not define, and applies `<name>_grants.sql` and `<name>_permissions.list` if they exist. Accounts left out of the export are not created
+3. `02-import.sh` runs the full import, remapping `SIEBEL_DATA_JCBAUSHEMA` and `SIEBEL_ETL_DATA` to `SIEBEL_DATA`, then restores any missing grants and checks the log. Failed grants to accounts left out of the export are not reported
 4. `03-post-import.sh` switches `ON COMMIT` materialized views to `ON DEMAND`
 
 If the import lost grants, users, objects or table data, bootstrap stops before configuring Siebel and lists what was lost. It also stops if `SADMIN` or `GUESTCST` cannot log in with the passwords in `.env` and read the Siebel tables.
@@ -257,15 +257,30 @@ sudo cp -a ./oracle-data-before-offshore ./oracle-data
 
 Use your own path if `ORACLE_DATA_DIR` is set in `.env`. On OCI, a block volume backup of the Oracle data volume, taken while the containers are stopped, does the same job.
 
+To go back and forth more often, for example to repeat a test of a SQL script, use named snapshots. They are kept in `DATA_DIR/db-snapshots` and contain the real data, so delete them when you are done:
+
+```bash
+./scripts/db-snapshot.sh save before-test
+./scripts/db-snapshot.sh restore before-test   # every change since then is lost
+./scripts/db-snapshot.sh list
+./scripts/db-snapshot.sh delete before-test
+```
+
 ---
 
 ## Troubleshooting
 
 **Bootstrap says the import lost data or grants**
 
-Read the listed errors and `impdp_siebel.log` in the dumps directory, fix the cause, then run `./scripts/reset.sh`.
+Read the listed errors and `impdp_siebel.log` in the dumps directory. If something you need was lost, fix the cause, then run `./scripts/reset.sh`.
 
-If there are many missing grants, tablespaces or skipped tables, check that `<name>_grants.sql` is next to the dump (see "Passwords and grants missing from the dump" above).
+If only grants are missing, you do not need to import again. With `EXPORT_CONNECT` set to the source database, `./scripts/compare-grants.sh` shows what is missing and `./scripts/compare-grants.sh --apply` adds it. The source is only read.
+
+**`ORA-01045: user SADMIN lacks CREATE SESSION privilege`**
+
+The import lost grants. Use `./scripts/compare-grants.sh` as above, then run `./scripts/bootstrap-mde.sh`.
+
+If there are many missing grants, tablespaces or skipped tables, check that `<name>_grants.sql` and `<name>_permissions.list` are next to the dump (see "Passwords and grants missing from the dump" above).
 
 **Import fails with `ORA-01658: unable to create INITIAL extent for segment`**
 

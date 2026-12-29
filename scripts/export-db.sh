@@ -203,16 +203,15 @@ SQL
 fi
 
 # Data Pump silently leaves out some accounts with their passwords (all of them when Siebel
-# is in the container root), and grants made for all containers. The import applies this file
-# before loading tables, and uses the tablespace list to redirect tables whose tablespace it
-# does not have. SADMIN, GUESTCST and SIEBEL get their passwords from .env instead.
+# is in the container root). The import applies this file before loading tables, and uses the
+# tablespace list to redirect tables whose tablespace it does not have. SADMIN, GUESTCST and SIEBEL get their passwords from .env instead.
 grants="${dumps}/${NAME}_grants.sql"
 if ! grep -qsx -- '-- complete with passwords' "$grants"; then
-    echo "==> Saving the accounts, passwords and grants that Data Pump leaves out"
+    echo "==> Saving the accounts and passwords that Data Pump leaves out"
     if [ "$con" = 'CDB$ROOT' ]; then
-        omitted="d.username not like 'C##%' and d.username not in ('SYS', 'SYSTEM')" grants_omitted="1 = 1"
+        omitted="d.username not like 'C##%' and d.username not in ('SYS', 'SYSTEM')"
     else
-        omitted="d.common = 'NO' and d.oracle_maintained = 'Y'" grants_omitted="1 = 0"
+        omitted="d.common = 'NO' and d.oracle_maintained = 'Y'"
     fi
     source_sql > "${grants}.part" << SQL || true
 select 'ALTER USER "' || d.username || '" DEFAULT ROLE ALL;' from dba_users d where ${omitted} order by 1;
@@ -223,13 +222,6 @@ where ${omitted} and d.authentication_type = 'PASSWORD' and (u.spare4 is not nul
 and d.username not in ('SADMIN', 'GUESTCST', 'SIEBEL') order by 1;
 select 'ALTER USER "' || d.username || '" ACCOUNT LOCK;' from dba_users d
 where ${omitted} and d.account_status like '%LOCKED%' and d.username not in ('SADMIN', 'GUESTCST', 'SIEBEL') order by 1;
-select 'GRANT ' || privilege || ' TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
-from dba_sys_privs where ${grants_omitted} and common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC' order by 1;
-select 'GRANT "' || granted_role || '" TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
-from dba_role_privs where ${grants_omitted} and common = 'YES' and grantee not like 'C##%' and granted_role not like 'C##%' and grantee <> 'PUBLIC' order by 1;
-select 'GRANT ' || privilege || ' ON "' || owner || '"."' || table_name || '" TO "' || grantee || '"' || decode(grantable, 'YES', ' WITH GRANT OPTION') || ';'
-from dba_tab_privs where ${grants_omitted} and common = 'YES' and grantee not like 'C##%' and grantee <> 'PUBLIC'
-and type in ('TABLE', 'VIEW', 'SEQUENCE', 'PACKAGE', 'PROCEDURE', 'FUNCTION', 'TYPE') order by 1;
 select '-- TABLESPACE "' || tablespace_name || '"' from dba_tablespaces
 where contents = 'PERMANENT' and tablespace_name not in ('SYSTEM', 'SYSAUX') order by 1;
 select '-- complete with passwords' from dual;
@@ -240,6 +232,21 @@ SQL
     fi
     mv "${grants}.part" "$grants"
     echo "    $(grep -c 'IDENTIFIED BY VALUES' "$grants" || true) password(s) saved as hashes. Keep ${NAME}_grants.sql private and delete it with the dump."
+fi
+
+# Data Pump also drops some grants without an error, so list them all. The import adds back
+# whatever is missing.
+permissions="${dumps}/${NAME}_permissions.list"
+if ! grep -qsx END "$permissions"; then
+    echo "==> Listing every grant, so the import can restore any that Data Pump drops"
+    source_sql < /opt/oracle/scripts/setup/lib/list-grants.sql > "${permissions}.part" || true
+    if grep -qE '^(ORA|SP2)-' "${permissions}.part" || ! grep -qx END "${permissions}.part"; then
+        echo "ERROR: could not list the grants. Fix the cause, then run the same command again."
+        grep -E '^(ORA|SP2)-' "${permissions}.part" | head -3; rm -f "${permissions}.part"; exit 1
+    fi
+    grep -v '^O|' "${permissions}.part" > "$permissions"   # the import looks up objects itself
+    rm -f "${permissions}.part"
+    echo "    $(grep -c '^G|' "$permissions") grants listed"
 fi
 
 files=$(sed -nE "s#^  .*/(${NAME}_[0-9]+\.dmp)\$#\1#p" "$log" | sort -u)

@@ -31,54 +31,25 @@ set -euo pipefail
 umask 077
 export ORACLE_SID=${ORACLE_SID:-ORCLCDB} ORACLE_PDB_SID=ORCLPDB1
 work=$(mktemp -d)
+lib=/opt/oracle/scripts/setup/lib
 trap 'rm -rf "$work"' EXIT
 settings="set heading off feedback off pages 0 lines 4000 trimspool on define off"
 copy_sql() { { echo "$settings"; cat; } | sqlplus -s / as sysdba; }
 # The login is sent on standard input so the password never shows in the process list.
 source_sql() { { echo "$settings"; echo "connect ${EXPORT_USER}/\"${EXPORT_PWD}\"@${EXPORT_CONNECT} as sysdba"; cat; } | sqlplus -s /nolog; }
 
-# A = account (kind, name, whether every Oracle database has it), O = object,
-# G = grant (whether it is recorded as common, then the statement)
-cat > "$work/list.sql" << 'SQL'
-select 'A|USER|' || username || '|' || case when oracle_maintained = 'Y' and common = 'YES' then 'Y' else 'N' end from dba_users;
-select 'A|ROLE|' || role || '|' || case when oracle_maintained = 'Y' and common = 'YES' then 'Y' else 'N' end from dba_roles;
-select 'O|"' || owner || '"."' || object_name || '"' from dba_objects
-where object_type in ('TABLE', 'VIEW', 'SEQUENCE', 'PACKAGE', 'PROCEDURE', 'FUNCTION', 'TYPE');
-select 'G|' || common || '|GRANT ' || privilege || ' TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
-from dba_sys_privs;
-select 'G|' || common || '|GRANT "' || granted_role || '" TO "' || grantee || '"' || decode(admin_option, 'YES', ' WITH ADMIN OPTION') || ';'
-from dba_role_privs;
-select 'G|' || common || '|GRANT ' || privilege || ' ON "' || owner || '"."' || table_name || '" TO "' || grantee || '"' || decode(grantable, 'YES', ' WITH GRANT OPTION') || ';'
-from dba_tab_privs where type in ('TABLE', 'VIEW', 'SEQUENCE', 'PACKAGE', 'PROCEDURE', 'FUNCTION', 'TYPE');
-select 'END' from dual;
-SQL
-
 compare() {
-    copy_sql < "$work/list.sql" > "$work/copy"
+    copy_sql < "$lib/list-grants.sql" > "$work/copy"
     for f in source copy; do
         if grep -qE '^(ORA|SP2|TNS)-' "$work/$f" || ! grep -qx END "$work/$f"; then
             echo "ERROR: could not read the grants of the ${f}:"; grep -E '^(ORA|SP2|TNS)-' "$work/$f" | head -3; exit 1
         fi
     done
-    awk -F'|' '
-        NR == FNR && $1 == "A" { kind[$3] = $2; std[$3] = $4; next }
-        NR == FNR && $1 == "O" { object[$2]; next }
-        NR == FNR && $1 == "G" { have[$3]; next }
-        NR == FNR { next }
-        $1 == "A" { from[$3] = $2; next }
-        $1 == "G" && !($3 in have) && !seen[$3]++ {
-            split($3, side, " TO \""); who = side[2]; sub(/".*/, "", who)
-            # Same name but a different kind: an account left out of the export on purpose.
-            if (!(who in kind) || std[who] == "Y" || kind[who] != from[who]) next
-            what = substr(side[1], 7)
-            if (what ~ / ON "/) { obj = what; sub(/^.* ON /, "", obj); if (!(obj in object)) next }
-            else if (what ~ /^"/) { role = what; gsub(/"/, "", role); if (!(role in kind)) next }
-            print $2 "|" $3
-        }' "$work/copy" "$work/source" > "$work/missing"
+    awk -f "$lib/find-missing-grants.awk" "$work/copy" "$work/source" > "$work/missing"
 }
 
 echo "==> Reading the grants of both databases"
-source_sql < "$work/list.sql" > "$work/source" || true
+source_sql < "$lib/list-grants.sql" > "$work/source" || true
 compare
 total=$(wc -l < "$work/missing")
 if [ "$total" -eq 0 ]; then echo "==> No grants are missing."; exit 0; fi
