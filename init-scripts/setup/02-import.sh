@@ -57,6 +57,10 @@ IMPORT_LOG=/opt/oracle/dumps/impdp_siebel.log
 if ! grep -q '^Job .* completed' "$IMPORT_LOG"; then
     echo "The import did not run to completion" >> "$IMPORT_PROBLEMS"
 fi
+# Data Pump can refuse a dump and still report "successfully completed".
+if ! grep -q '^\. \. imported' "$IMPORT_LOG"; then
+    echo "No tables were imported. $(grep '^ORA-' "$IMPORT_LOG" | head -3 | tr '\n' ' ')" >> "$IMPORT_PROBLEMS"
+fi
 awk '
     function count(what) { n[what]++ }
     # The line after ORA-39083 gives the reason; the rest of that message adds nothing.

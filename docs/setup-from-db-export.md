@@ -175,7 +175,7 @@ For OCI infrastructure setup (block volumes, compute instance, Docker install) s
 docker compose logs -f oracle19c
 ```
 
-On a new database these setup scripts run in order:
+On a new database these setup scripts run in order, after `00-tune-*.sh` sets memory and optimizer options and `00-upgrade-timezone.sh` installs the newest time zone data (without it, Oracle refuses dumps from more recently patched databases):
 
 1. `01-setup.sh` creates the directory object and tablespaces (`SIEBEL_DATA`, `SIEBEL_INDEX`, `SIEBEL_CLONE_DATA`)
 2. `02-create-missing-accounts.sh` creates users and roles the dump references but does not define, and applies `<name>_grants.sql` if there is one
