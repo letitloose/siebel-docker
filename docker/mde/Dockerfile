@@ -94,7 +94,7 @@ RUN mkdir -p -m a+rwx /siebel/mde /siebel/oraInventory /stage \
         -in ${PKI_DIR}/ca/careq.pem \
         -out ${PKI_DIR}/ca/caroot.cer \
         -extfile ${PKI_DIR}/v3.txt -sha256 -passin "pass:${PKI_PWD}" \
-    && echo 1234 > ${PKI_DIR}/ca/serial.txt \
+    && openssl rand -hex 16 > ${PKI_DIR}/ca/serial.txt \
     && openssl x509 \
         -CA ${PKI_DIR}/ca/caroot.cer \
         -CAkey ${PKI_DIR}/ca/cakey.pem \
