@@ -40,18 +40,18 @@ done
 section "2. Database schema"
 
 schema_output=$(docker compose exec -T oracle19c bash -c \
-    "printf 'SET PAGESIZE 0 FEEDBACK OFF HEADING OFF\nSELECT count(*) FROM siebel.s_app_ver;\nEXIT;\n' | \
+    "printf 'SET PAGESIZE 0 FEEDBACK OFF HEADING OFF\nSELECT count(*) FROM siebel.s_user;\nEXIT;\n' | \
      timeout 15 sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
     2>/dev/null || true)
 
 schema_count=$(echo "$schema_output" | grep -E '^[[:space:]]*[0-9]+[[:space:]]*$' | tr -d '[:space:]' | head -1 || true)
 
 if echo "$schema_count" | grep -qE '^[1-9][0-9]*$'; then
-    ok "Siebel schema present — s_app_ver has ${schema_count} row(s)"
+    ok "Siebel schema present — s_user has ${schema_count} row(s)"
 elif echo "$schema_output" | grep -q "ORA-12514"; then
     fail "DB not ready — ORCLPDB1 listener not yet available (Oracle still starting)"
 elif echo "$schema_output" | grep -q "ORA-00942"; then
-    fail "Siebel schema not imported — s_app_ver table does not exist yet"
+    fail "Siebel schema not imported — s_user table does not exist yet"
 else
     fail "Schema check inconclusive — output: $(echo "$schema_output" | head -2 | tr '\n' ' ')"
 fi

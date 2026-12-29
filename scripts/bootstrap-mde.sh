@@ -104,7 +104,7 @@ echo "==> Recreating the mde container for a guaranteed clean starting state"
 docker compose up -d --force-recreate mde
 ./scripts/block-outbound.sh
 echo "==> Waiting for Siebel schema to be ready"
-echo "    Existing DB: ready in seconds. First run: ~2 hours (DB creation + schema import)."
+echo "    This only waits; it never starts an import. Ready in seconds if the import is already done."
 echo "    Polling every 10s for the first 5 minutes, then every 5 minutes if still waiting."
 db_wait_start=$(date +%s)
 # Table count for the progress message, from the log export-db.sh writes beside the dump.
@@ -113,7 +113,7 @@ export_log="/opt/oracle/dumps/${DUMP_FILE%_%U.dmp}_export.log"
 db_poll_interval=10
 while true; do
     schema_ready=$(docker compose exec -T oracle19c bash -c \
-        "echo 'SELECT count(*) FROM siebel.s_app_ver;' | timeout 30 sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
+        "echo 'SELECT count(*) FROM siebel.s_user;' | timeout 30 sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
         2>/dev/null | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$' && echo yes || echo no)
     # pgrep misses impdp's Oracle worker processes (DM/DW); dba_datapump_jobs
     # is the authoritative signal for whether an import is still executing.
@@ -137,7 +137,7 @@ while true; do
     elapsed=$(( $(date +%s) - db_wait_start ))
     if [ "$elapsed" -gt 300 ] && [ "$db_poll_interval" -eq 10 ]; then
         db_poll_interval=300
-        echo "    [$(date '+%H:%M:%S')] Full DB import detected — switching to 5-minute polling."
+        echo "    [$(date '+%H:%M:%S')] Still waiting — now checking every 5 minutes."
     fi
 
     imported=$(docker compose exec -T oracle19c grep -c '. . imported' /opt/oracle/dumps/impdp_siebel.log 2>/dev/null || true)
@@ -156,8 +156,9 @@ echo "==> Checking the import before configuring Siebel"
 if docker compose exec -T oracle19c test -s /opt/oracle/oradata/import_problems.txt; then
     echo "ERROR: the import lost data or grants:" >&2
     docker compose exec -T oracle19c cat /opt/oracle/oradata/import_problems.txt >&2
-    echo "Fix the cause and run scripts/reset.sh. Log: impdp_siebel.log in the dumps directory." >&2
-    echo "If none of it matters, accept it and continue with:" >&2
+    echo "Do not continue until you know what each line means. Log: impdp_siebel.log in the dumps directory." >&2
+    echo "If something you need was lost, fix the cause and run scripts/reset.sh, which imports everything again." >&2
+    echo "If none of it matters, this accepts the losses and sets up Siebel on the imported data (no new import):" >&2
     echo "  docker compose exec oracle19c rm /opt/oracle/oradata/import_problems.txt && ./scripts/bootstrap-mde.sh" >&2
     exit 1
 fi

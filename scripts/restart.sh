@@ -56,7 +56,7 @@ port_open() {
 
 db_ready() {
     docker compose exec -T oracle19c bash -c \
-        "echo 'SELECT count(*) FROM siebel.s_app_ver;' | timeout 30 sqlplus -s -L sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
+        "echo 'SELECT count(*) FROM siebel.s_user;' | timeout 30 sqlplus -s -L sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
         2>/dev/null | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$'
 }
 
