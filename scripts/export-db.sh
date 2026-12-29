@@ -9,13 +9,14 @@
 #
 #   --local                export the local Docker database even if EXPORT_CONNECT is set
 #   --slim                 leave out the analytics schemas, emails, audit history, workflow
-#                          logs, and all activities except templates (or EXPORT_SLIM=true)
+#                          logs, old backup copies of tables, and all activities
+#                          except templates (or EXPORT_SLIM=true)
 #   --exclude-schema A,B   leave out whole schemas (uppercase)
 #   --skip-data T1,T2      export these tables empty (uppercase)
 export MSYS_NO_PATHCONV=1
 set -euo pipefail
 
-usage() { sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 1; }
+usage() { sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 1; }
 
 NAME="${1:-}"
 [[ "$NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || usage
@@ -28,6 +29,8 @@ EXCLUDE_SCHEMAS=""
 SKIP_DATA=""
 SLIM_SCHEMAS=JCBAUSCHEMA,LMILESCREATE
 SLIM_TABLES=S_EVT_MAIL,S_EVT_MAIL_STAT,S_AUDIT_ITEM,S_AUDIT_READ,S_WFA_STPRP_LOG,S_WFA_INSTP_LOG,S_WFA_INST_LOG,S_EVT_ACT_3FNIDMOV
+# Old copies of other tables, left out completely
+SLIM_LEFTOVERS=S_INCIDENT_3FNIDMOV,S_SRV_REQ_3FNIDMOV,S_ACT_EMP_3FNIDMOV,S_CONTACT_BKP10202022,S_CASE_11022023,S_CASE_20230331,S_CASE_POSTN_20230331
 while [ $# -gt 0 ]; do
     case "$1" in
         --local) EXPORT_CONNECT=""; shift ;;
@@ -53,7 +56,7 @@ if [ -n "$EXPORT_CONNECT" ]; then
     fi
     [[ "$EXPORT_PWD" != *'"'* ]] || { echo "ERROR: EXPORT_PWD cannot contain a double quote"; exit 1; }
 fi
-export NAME SLIM EXCLUDE_SCHEMAS SKIP_DATA EXPORT_CONNECT EXPORT_USER EXPORT_PWD="${EXPORT_PWD:-}" EXPORT_DIR EXPORT_PARALLEL
+export NAME SLIM SLIM_LEFTOVERS EXCLUDE_SCHEMAS SKIP_DATA EXPORT_CONNECT EXPORT_USER EXPORT_PWD="${EXPORT_PWD:-}" EXPORT_DIR EXPORT_PARALLEL
 
 # Runs inside the local Oracle container. A remote database writes its dump on its own
 # server, so the local database then pulls the files over a temporary database link.
@@ -171,6 +174,9 @@ PAR
         echo "    Exporting these tables empty: ${SKIP_DATA}"
     fi
     if [ "$SLIM" = true ]; then
+        echo "EXCLUDE=TABLE:\"LIKE '%BKUP%'\"" >> "$par"
+        echo "EXCLUDE=TABLE:\"IN ($(quoted "$SLIM_LEFTOVERS"))\"" >> "$par"
+        echo "    Leaving out tables with BKUP in the name, and: ${SLIM_LEFTOVERS}"
         # Child tables are found by column so that tables this database lacks are ignored.
         queries=$(source_sql << 'SQL'
 select 'QUERY=SIEBEL.S_EVT_ACT:"WHERE TEMPLATE_FLG <> ''N''"' from dual;
@@ -312,7 +318,7 @@ SCRIPT
 # Lets this container reach EXPORT_CONNECT, and nothing else outside.
 if [ -n "$EXPORT_CONNECT" ]; then ./scripts/block-outbound.sh; fi
 
-docker exec -u oracle -e NAME -e SLIM -e EXCLUDE_SCHEMAS -e SKIP_DATA -e EXPORT_CONNECT -e EXPORT_USER \
+docker exec -u oracle -e NAME -e SLIM -e SLIM_LEFTOVERS -e EXCLUDE_SCHEMAS -e SKIP_DATA -e EXPORT_CONNECT -e EXPORT_USER \
     -e EXPORT_PWD -e EXPORT_DIR -e EXPORT_PARALLEL "$DB_HOST" \
     bash -c 'source ~/.bash_profile 2>/dev/null; exec bash -c "$0"' "$BODY"
 

@@ -131,6 +131,7 @@ For a copy that does not need full history, add `--slim` or set `EXPORT_SLIM=tru
 This leaves out:
 
 - The analytics schemas `JCBAUSCHEMA` and `LMILESCREATE`
+- Old copies of tables: any with `BKUP` in the name, plus the ones listed in `SLIM_LEFTOVERS` in the script
 - Emails (`S_EVT_MAIL`), audit history and workflow logs. The tables are created empty.
 - All activities except templates, in `S_EVT_ACT` and its child tables. Cases will show no activity history.
 
