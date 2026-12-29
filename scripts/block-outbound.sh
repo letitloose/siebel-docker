@@ -42,6 +42,13 @@ if [ "$OUTBOUND" = true ]; then
     fi
 fi
 
+# A reboot removes the rules, so Docker must not start these containers again by itself.
+# restart.sh starts them and sets the rules.
+for name in "$DB_HOST" "${MDE_HOSTNAME:-}"; do
+    [ -n "$name" ] && docker container inspect "$name" > /dev/null 2>&1 || continue
+    docker update --restart=no "$name" > /dev/null || fail "could not stop ${name} from starting after a reboot"
+done
+
 net_id=$(docker network inspect siebelnet --format '{{.Id}}' 2>/dev/null) || fail "the siebelnet network does not exist"
 bridge="br-${net_id:0:12}"
 [ -d "/sys/class/net/${bridge}" ] || fail "network interface ${bridge} not found on this machine"
