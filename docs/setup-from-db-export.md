@@ -199,6 +199,18 @@ Email, CaseCenter and other integrations therefore do not work in the copy. Afte
 
 Set `ALLOW_OUTBOUND=true` in `.env` before building to turn both off. Never do this for a copy of production. Turning it on later removes the firewall rules but does not bring back the jobs and addresses; rebuild from the dump for that.
 
+#### Limiting who can connect
+
+Set `INBOUND_ALLOW` in `.env` for any copy of production. Only the listed addresses can then reach Siebel, the database and the gateway from other machines:
+
+```
+INBOUND_ALLOW=<bastion-private-ip>
+```
+
+Use addresses or ranges (`10.0.0.0/29`), separated by commas. `block-outbound.sh` applies it. SSH is not affected, and tunnels through a listed machine keep working. Everyone who can log in to a listed machine can still reach the ports. To undo it, remove the line and run `./scripts/block-outbound.sh`.
+
+#### Protecting an older copy
+
 To protect a copy that was built before these scripts existed:
 
 ```bash
