@@ -281,7 +281,7 @@ The source was a copy without Siebel configuration, such as one made for reporti
 ./scripts/bootstrap-mde.sh
 ```
 
-Siebel then behaves like the environment the configuration came from, so the web files must come from that environment too.
+If `load-config.sh` stops partway, fix the cause and run it again; it continues with the tables that are still empty. Siebel then behaves like the environment the configuration came from, so the web files must come from that environment too.
 
 **Bootstrap says the import lost data or grants**
 

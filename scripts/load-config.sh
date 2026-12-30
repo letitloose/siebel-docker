@@ -5,8 +5,9 @@
 #   ./scripts/load-config.sh NAME            # NAME_%U.dmp in DATA_DIR/dumps, from export-db.sh
 #   ./scripts/load-config.sh NAME --check    # only show what would be loaded
 #
-# Only fills configuration tables that are empty, and adds tables and columns that the
-# configuration needs. Business data, accounts and responsibilities are not changed, except
+# Only fills configuration tables that are empty, and adds the tables, columns and indexes that
+# the configuration needs. Can be run again after a failure: it continues with what is missing.
+# Business data, accounts and responsibilities are not changed, except
 # that lists of values are moved to the loaded configuration's main workspace.
 # Save the database first: ./scripts/db-snapshot.sh save before-config
 export MSYS_NO_PATHCONV=1
@@ -18,7 +19,7 @@ NAME="${1:-}"
 CHECK=false
 [ "${2:-}" != --check ] || CHECK=true
 if ! [[ "$NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || { [ $# -gt 1 ] && [ "$CHECK" = false ]; }; then
-    sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 1
+    sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 1
 fi
 if [ "$CHECK" = false ]; then
     read -rp "This changes the local Docker database. Have you saved a snapshot of it? Type yes to continue: " answer
@@ -62,13 +63,16 @@ echo "==> Comparing with ${NAME}"
 must "could not read the export log" < "$work/rows.sql"
 
 # Configuration tables have a REPOSITORY_ID column. Old copies and merge history do not count.
-must "could not choose the tables" << 'SQL'
-create table system.cfg_load as
-select r.table_name, r.n from system.cfg_rows r join dba_tables t on t.owner = 'SIEBEL' and t.table_name = r.table_name
-where r.table_name like 'S\_%' escape '\'
-and (r.table_name = 'S_APP_VER' or r.table_name like 'S\_RTC\_%' escape '\' or r.table_name like 'S\_RR\_%' escape '\'
-     or exists (select 1 from dba_tab_columns c where c.owner = 'SIEBEL' and c.table_name = r.table_name and c.column_name = 'REPOSITORY_ID'))
-and not regexp_like(r.table_name, '(BAK|BKP|BKUP|TEMP|_OLD|MERGE_LOG|MG_LOG|[0-9]{4,})');
+config_tables() {   # OWNER: a query for the names of its configuration tables
+    cat << SQL
+select t.table_name from dba_tables t where t.owner = '$1' and t.table_name like 'S\\_%' escape '\\'
+and (t.table_name = 'S_APP_VER' or t.table_name like 'S\\_RTC\\_%' escape '\\' or t.table_name like 'S\\_RR\\_%' escape '\\'
+     or exists (select 1 from dba_tab_columns c where c.owner = t.owner and c.table_name = t.table_name and c.column_name = 'REPOSITORY_ID'))
+and not regexp_like(t.table_name, '(BAK|BKP|BKUP|TEMP|_OLD|MERGE_LOG|MG_LOG|[0-9]{4,})')
+SQL
+}
+must "could not choose the tables" <<< "create table system.cfg_load as select * from system.cfg_rows where table_name in ($(config_tables SIEBEL));"
+must "could not check the tables" << 'SQL'
 declare n number; others number := 0;
 begin
   for t in (select r.table_name, l.n from system.cfg_rows r left join system.cfg_load l on l.table_name = r.table_name
@@ -81,11 +85,15 @@ begin
   select count(*) into n from system.cfg_load;
   dbms_output.put_line('    ' || n || ' configuration tables are empty here and will be loaded');
   dbms_output.put_line('    ' || others || ' other tables are also empty here and have rows in the export; they are left empty');
+  select count(*) into n from system.cfg_rows r where r.table_name like 'S\_%' escape '\'
+  and not exists (select 1 from dba_objects o where o.owner = 'SIEBEL' and o.object_name = r.table_name);
+  dbms_output.put_line('    ' || n || ' tables with rows in the export do not exist here; those with configuration will be added');
 end;
 /
 select '      ' || rpad(table_name, 32) || lpad(n, 9) || ' rows' from (select * from system.cfg_load order by n desc) where rownum <= 8;
 SQL
-count=$(sql <<< "select 'N=' || count(*) from system.cfg_load;" | sed -n 's/^N=//p')
+rows_in() { sql <<< "select 'N=' || count(*) from system.$1;" | sed -n 's/^N=//p'; }
+count=$(rows_in cfg_load)
 if [ "$CHECK" = true ]; then
     sql <<< "select table_name || ' ' || n from system.cfg_load order by 1;" > "${dumps}/${NAME}_config_tables.log"
     echo "==> Nothing was changed. All ${count} tables: ${NAME}_config_tables.log in the dumps folder"; exit 0
@@ -98,9 +106,9 @@ run_import() {   # LABEL LOG
     grep -qE '^Job .* completed' "$work/$2.out" || { grep -E '^(ORA|UDI|LRM)-' "$work/$2.out" | head -5 >&2; fail "$1 failed. Log: load_config_$2.log in the dumps folder"; }
 }
 
-echo "==> Reading the table structure of ${NAME} (several minutes)"
+echo "==> Reading the table structure of ${NAME} (about 10 minutes)"
 must "could not create the temporary schema" <<< "create user siebel_cfg_tmp no authentication default tablespace siebel_data quota unlimited on siebel_data;"
-par "REMAP_SCHEMA=SIEBEL:SIEBEL_CFG_TMP" "CONTENT=METADATA_ONLY" "INCLUDE=TABLE/TABLE" \
+par "REMAP_SCHEMA=SIEBEL:SIEBEL_CFG_TMP" "CONTENT=METADATA_ONLY" "INCLUDE=TABLE/TABLE,TABLE/INDEX/INDEX" "PARALLEL=${LOAD_PARALLEL}" \
     "TRANSFORM=SEGMENT_ATTRIBUTES:N" "TRANSFORM=SEGMENT_CREATION:N" "LOGFILE=siebel_dumps:load_config_structure.log" > "$work/structure.par"
 run_import "reading the structure" structure
 
@@ -143,22 +151,95 @@ end;
 /
 SQL
 
+create_missing() {   # QUERY LOG: creates the tables that the query names and that do not exist yet
+    must "could not list the missing tables" << SQL
+begin execute immediate 'drop table system.cfg_new purge'; exception when others then if sqlcode <> -942 then raise; end if; end;
+/
+create table system.cfg_new as select distinct table_name from ($1) q
+where not exists (select 1 from dba_objects o where o.owner = 'SIEBEL' and o.object_name = q.table_name);
+SQL
+    new=$(rows_in cfg_new)
+    [ "$new" -gt 0 ] || return 0
+    par "CONTENT=METADATA_ONLY" 'INCLUDE=TABLE:"IN (SELECT table_name FROM system.cfg_new)"' \
+        "TRANSFORM=SEGMENT_ATTRIBUTES:N" "LOGFILE=siebel_dumps:load_config_$2.log" > "$work/$2.par"
+    run_import "creating the missing tables" "$2"
+}
+echo "==> Creating configuration tables this database lacks"
+create_missing "select r.table_name from system.cfg_rows r where r.table_name in ($(config_tables SIEBEL_CFG_TMP))" new_config_tables
+must "could not add the new tables to the list" <<< "insert into system.cfg_load select r.* from system.cfg_rows r join system.cfg_new n on n.table_name = r.table_name;
+commit;"
+count=$(rows_in cfg_load)
+echo "    ${new} created"
+
+# An older unique index can lack the workspace columns and then rejects valid rows.
+echo "==> Matching the indexes of the configuration tables"
+must "could not list the configuration tables" <<< "drop table system.cfg_new purge;
+create table system.cfg_new as $(config_tables SIEBEL);"
+must "could not match the indexes" << 'SQL'
+declare
+  added number := 0; replaced number := 0; removed number := 0; failed number := 0; seq number := 0; space varchar2(128); aside varchar2(128);
+  cursor differing is
+    with idx as (select i.owner, i.table_name, i.index_name, i.uniqueness, i.tablespace_name,
+                   listagg('"' || c.column_name || '"', ',') within group (order by c.column_position) cols
+                 from dba_indexes i join system.cfg_new t on t.table_name = i.table_name
+                 join dba_ind_columns c on c.index_owner = i.owner and c.index_name = i.index_name
+                 where i.owner in ('SIEBEL', 'SIEBEL_CFG_TMP') and i.table_owner = i.owner and i.index_type = 'NORMAL'
+                 group by i.owner, i.table_name, i.index_name, i.uniqueness, i.tablespace_name),
+    want as (select * from idx where owner = 'SIEBEL_CFG_TMP' and index_name not like 'SYS\_%' escape '\'),
+    have as (select * from idx where owner = 'SIEBEL')
+    select nvl(w.table_name, h.table_name) table_name, w.index_name want_name, h.index_name have_name, h.tablespace_name,
+           w.uniqueness, w.cols, h.cols have_cols
+    from want w full join have h on h.table_name = w.table_name and h.index_name = w.index_name
+    where (h.index_name is null and not exists (select 1 from have o where o.table_name = w.table_name and o.cols = w.cols and o.uniqueness = w.uniqueness))
+       or (w.index_name is not null and h.index_name is not null and (w.cols <> h.cols or w.uniqueness <> h.uniqueness))
+       or (w.index_name is null and h.uniqueness = 'UNIQUE' and h.index_name not like 'SYS\_%' escape '\'
+           and exists (select 1 from want o where o.table_name = h.table_name)
+           and not exists (select 1 from want o where o.table_name = h.table_name and o.cols = h.cols))
+    order by case when w.index_name is null then 0 else 1 end, 1, 2;
+  procedure build(d differing%rowtype) is begin
+    execute immediate 'create ' || case d.uniqueness when 'UNIQUE' then 'unique ' end || 'index siebel."' || d.want_name || '" on siebel."'
+      || d.table_name || '" (' || d.cols || ') tablespace ' || nvl(d.tablespace_name, space);
+  end;
+begin
+  select nvl(max(tablespace_name), 'SIEBEL_DATA') into space from dba_tablespaces where tablespace_name = 'SIEBEL_INDEX';
+  for d in differing loop
+    aside := null;
+    begin
+      if d.want_name is null then
+        execute immediate 'drop index siebel."' || d.have_name || '"'; removed := removed + 1;
+        dbms_output.put_line('    removed unique index ' || d.have_name || ' (' || replace(d.have_cols, '"') || '), which the export does not have');
+      elsif d.have_name is null then
+        build(d); added := added + 1;
+      else
+        -- Keep the old index until the new one exists, unless both have the same columns.
+        if d.cols = d.have_cols then
+          execute immediate 'drop index siebel."' || d.have_name || '"'; build(d);
+        else
+          seq := seq + 1;
+          execute immediate 'alter index siebel."' || d.have_name || '" rename to cfg_old_' || seq; aside := 'cfg_old_' || seq;
+          build(d);
+          execute immediate 'drop index siebel.' || aside; aside := null;
+        end if;
+        replaced := replaced + 1;
+        if d.uniqueness = 'UNIQUE' then dbms_output.put_line('    ' || d.want_name || ': (' || replace(d.have_cols, '"') || ') is now (' || replace(d.cols, '"') || ')'); end if;
+      end if;
+    exception when others then
+      failed := failed + 1; dbms_output.put_line('    WARNING: index ' || nvl(d.want_name, d.have_name) || ' on ' || d.table_name || ': ' || sqlerrm);
+      if aside is not null then execute immediate 'alter index siebel.' || aside || ' rename to "' || d.have_name || '"'; end if;
+    end;
+  end loop;
+  dbms_output.put_line('    ' || added || ' added, ' || replaced || ' replaced, ' || removed || ' removed, ' || failed || ' failed');
+end;
+/
+SQL
+
 echo "==> Loading ${count} configuration tables"
 par "CONTENT=DATA_ONLY" 'INCLUDE=TABLE:"IN (SELECT table_name FROM system.cfg_load)"' "TABLE_EXISTS_ACTION=APPEND" \
     "PARALLEL=${LOAD_PARALLEL}" "LOGFILE=siebel_dumps:load_config_data.log" > "$work/data.par"
 [ "$count" -eq 0 ] || run_import "loading the configuration" data
 
-echo "==> Creating tables that the configuration needs and this database lacks"
-must "could not list the missing tables" << 'SQL'
-create table system.cfg_new as select distinct d.table_name from dba_tables d join siebel.s_table s on s.name = d.table_name
-where d.owner = 'SIEBEL_CFG_TMP' and not exists (select 1 from dba_objects o where o.owner = 'SIEBEL' and o.object_name = d.table_name);
-SQL
-new=$(sql <<< "select 'N=' || count(*) from system.cfg_new;" | sed -n 's/^N=//p')
-if [ "$new" -gt 0 ]; then
-    par "CONTENT=METADATA_ONLY" 'INCLUDE=TABLE:"IN (SELECT table_name FROM system.cfg_new)"' \
-        "TRANSFORM=SEGMENT_ATTRIBUTES:N" "LOGFILE=siebel_dumps:load_config_new_tables.log" > "$work/new_tables.par"
-    run_import "creating the missing tables" new_tables
-fi
+echo "==> Creating the other tables that the configuration uses and this database lacks"
+create_missing "select d.table_name from dba_tables d join siebel.s_table s on s.name = d.table_name where d.owner = 'SIEBEL_CFG_TMP'" new_tables
 echo "    ${new} created, without rows"
 
 echo "==> Moving lists of values to the main workspace of the loaded configuration"
@@ -202,9 +283,9 @@ end;
 SQL
 )
 grep -v '^OK=' <<< "$result" || true
-errors=$(cat "$work"/data.out "$work"/new_tables.out 2>/dev/null | grep -E '^ORA-' | grep -vE '^ORA-(39082|31684)' | sort | uniq -c | sort -rn | head -10 || true)
+errors=$(cat "$work"/data.out "$work"/new_*.out 2>/dev/null | grep -E '^ORA-' | grep -vE '^ORA-(39082|31684)' | sort | uniq -c | sort -rn | head -10 || true)
 [ -z "$errors" ] || { echo "Errors while loading (see load_config_*.log in the dumps folder):"; echo "$errors"; }
-grep -q ' BAD=0$' <<< "$result" || fail "some tables are incomplete. Restore the snapshot, or send the list above."
+grep -q ' BAD=0$' <<< "$result" || fail "some tables are incomplete. Fix the cause and run this again; it continues with the tables that are still empty."
 echo "==> Done: $(sed -n 's/^OK=\([0-9]*\) .*/\1/p' <<< "$result") tables loaded, with the same number of rows as ${NAME}."
 SCRIPT
 )
