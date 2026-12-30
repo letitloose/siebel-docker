@@ -44,7 +44,7 @@ cleanup() {
     sql <<< "declare n number; begin
       select count(*) into n from dba_users where username = 'SIEBEL_CFG_TMP';
       if n > 0 then execute immediate 'drop user siebel_cfg_tmp cascade'; end if;
-      for t in (select table_name from dba_tables where owner = 'SYSTEM' and table_name in ('CFG_ROWS', 'CFG_LOAD', 'CFG_NEW')) loop
+      for t in (select table_name from dba_tables where owner = 'SYSTEM' and table_name in ('CFG_ROWS', 'CFG_LOAD', 'CFG_NEW', 'CFG_EMPTY')) loop
         execute immediate 'drop table system.' || t.table_name || ' purge'; end loop; end;
 /" > /dev/null || true
 }
@@ -62,24 +62,25 @@ echo "==> Comparing with ${NAME}"
   echo "null; end;"; echo "/"; } > "$work/rows.sql"
 must "could not read the export log" < "$work/rows.sql"
 
-# Configuration tables have a REPOSITORY_ID column. Old copies and merge history do not count.
+# Configuration tables have a REPOSITORY_ID column, except S_REPOSITORY itself and a few others. Old copies and merge history do not count.
 config_tables() {   # OWNER: a query for the names of its configuration tables
     cat << SQL
 select t.table_name from dba_tables t where t.owner = '$1' and t.table_name like 'S\\_%' escape '\\'
-and (t.table_name = 'S_APP_VER' or t.table_name like 'S\\_RTC\\_%' escape '\\' or t.table_name like 'S\\_RR\\_%' escape '\\'
+and (t.table_name in ('S_REPOSITORY', 'S_APP_VER') or t.table_name like 'S\\_RTC\\_%' escape '\\' or t.table_name like 'S\\_RR\\_%' escape '\\'
      or exists (select 1 from dba_tab_columns c where c.owner = t.owner and c.table_name = t.table_name and c.column_name = 'REPOSITORY_ID'))
 and not regexp_like(t.table_name, '(BAK|BKP|BKUP|TEMP|_OLD|MERGE_LOG|MG_LOG|[0-9]{4,})')
 SQL
 }
 must "could not choose the tables" <<< "create table system.cfg_load as select * from system.cfg_rows where table_name in ($(config_tables SIEBEL));"
 must "could not check the tables" << 'SQL'
+create table system.cfg_empty (table_name varchar2(128), n number);
 declare n number; others number := 0;
 begin
   for t in (select r.table_name, l.n from system.cfg_rows r left join system.cfg_load l on l.table_name = r.table_name
             join dba_tables d on d.owner = 'SIEBEL' and d.table_name = r.table_name) loop
     execute immediate 'select count(*) from siebel."' || t.table_name || '" where rownum = 1' into n;
     if n > 0 and t.n is not null then delete from system.cfg_load where table_name = t.table_name;
-    elsif n = 0 and t.n is null then others := others + 1; end if;
+    elsif n = 0 and t.n is null then others := others + 1; insert into system.cfg_empty select * from system.cfg_rows where table_name = t.table_name; end if;
   end loop;
   commit;
   select count(*) into n from system.cfg_load;
@@ -95,8 +96,12 @@ SQL
 rows_in() { sql <<< "select 'N=' || count(*) from system.$1;" | sed -n 's/^N=//p'; }
 count=$(rows_in cfg_load)
 if [ "$CHECK" = true ]; then
-    sql <<< "select table_name || ' ' || n from system.cfg_load order by 1;" > "${dumps}/${NAME}_config_tables.log"
-    echo "==> Nothing was changed. All ${count} tables: ${NAME}_config_tables.log in the dumps folder"; exit 0
+    { sql <<< "select table_name || ' ' || n from system.cfg_load order by 1;"
+      echo; echo "Left empty here, although the export has rows:"
+      sql <<< "select table_name || ' ' || n from system.cfg_empty order by 1;"; } > "${dumps}/${NAME}_config_tables.log"
+    echo "==> Siebel tables that are left empty, with their rows in the export:"
+    sql <<< "select table_name || ':' || n from system.cfg_empty where table_name like 'S\\_%' escape '\\' order by 1;" | paste -sd' ' | fold -s -w 150 | sed 's/^/      /'
+    echo "==> Nothing was changed. Full lists: ${NAME}_config_tables.log in the dumps folder"; exit 0
 fi
 
 par() { printf '%s\n' "USERID='/ as sysdba'" "DIRECTORY=siebel_dumps" "DUMPFILE=${NAME}_%U.dmp" "SCHEMAS=SIEBEL" "$@"; }
@@ -286,7 +291,12 @@ grep -v '^OK=' <<< "$result" || true
 errors=$(cat "$work"/data.out "$work"/new_*.out 2>/dev/null | grep -E '^ORA-' | grep -vE '^ORA-(39082|31684)' | sort | uniq -c | sort -rn | head -10 || true)
 [ -z "$errors" ] || { echo "Errors while loading (see load_config_*.log in the dumps folder):"; echo "$errors"; }
 grep -q ' BAD=0$' <<< "$result" || fail "some tables are incomplete. Fix the cause and run this again; it continues with the tables that are still empty."
+# The same tables that bootstrap-mde.sh requires.
+for t in S_APP_VER S_REPOSITORY S_WORKSPACE S_APPLET; do
+    [ "$(sql <<< "select 'N=' || count(*) from siebel.${t} where rownum = 1;")" = "N=1" ] || fail "${t} is still empty, so Siebel cannot start"
+done
 echo "==> Done: $(sed -n 's/^OK=\([0-9]*\) .*/\1/p' <<< "$result") tables loaded, with the same number of rows as ${NAME}."
+echo "==> Removing the temporary copy of the structure (several minutes)"
 SCRIPT
 )
 
