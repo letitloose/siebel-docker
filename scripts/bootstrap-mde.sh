@@ -12,14 +12,16 @@ export MSYS_NO_PATHCONV=1
 # just-built state regardless of whether a previous run partially
 # succeeded, hung, or failed. Run after the database import has completed.
 
-set -euo pipefail
+set -Eeuo pipefail
 
 cd "$(dirname "$0")/.."
 set -a
 source .env
 set +a
 
-MDE_URL="https://localhost:4443/siebel/v1.0"
+source scripts/lib/siebel-health.sh
+trap 'echo "ERROR: bootstrap-mde.sh stopped unexpectedly at line ${LINENO}." >&2' ERR
+
 AUTH="${AI_USERNAME}:${AI_USER_PWD}"
 CURL_MAX_TIME=120
 
@@ -53,32 +55,35 @@ api() {
     fi
 }
 
-# Polls a deployment status endpoint until it reports "Deployed", giving
-# up after max_retries attempts rather than looping forever.
-# Each check polls every 10 seconds. With 360 retries that is a 60-minute
-# window — enterprise deployment in a dev environment has been observed to
-# take ~30 minutes.
+# Polls a deployment until it reports "Deployed". The enterprise can take about 30 minutes.
+# Gives up after 60 minutes, or sooner if the gateway keeps answering with something other
+# than "in progress": 3 minutes for an error, 15 minutes for no answer (it can be busy).
 wait_for_deployed() {
-    local path=$1
-    local max_retries=360
-    local attempt=0
+    local path=$1 start elapsed response code status bad_since="" bad_for limit
+    start=$(date +%s)
     echo "Waiting for ${path} to report Deployed..."
     while true; do
-        # A slow reply must not end the script, so keep curl's exit code instead.
-        local response curl_exit=0
-        response=$(curl -sk --max-time 30 "${MDE_URL}${path}" --user "$AUTH") || curl_exit=$?
-        local ts
-        ts=$(date '+%H:%M:%S')
-        echo "[${ts}] attempt=${attempt} curl_exit=${curl_exit} response=${response}"
-        if echo "$response" | grep -q '"Status"[[:space:]]*:[[:space:]]*"Deployed"'; then
-            echo "[${ts}] Matched Deployed — proceeding"
-            break
+        response=$(curl -sk --max-time 30 -w '\n%{http_code}' "${MDE_URL}${path}" --user "$AUTH") || true
+        code=${response##*$'\n'}
+        response=${response%$'\n'*}
+        status=$(tr -d '\n' <<< "$response" | grep -oE '"Status"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4) || true
+        elapsed=$(( $(date +%s) - start ))
+        echo "    [$(now)] (+${elapsed}s) ${status:-no status} (HTTP ${code})"
+        [ "$status" != Deployed ] || return 0
+
+        if [[ "$code" = 200 && "$status" =~ [Pp]rogress ]]; then
+            bad_since=""
+        else
+            : "${bad_since:=$(date +%s)}"
+            bad_for=$(( $(date +%s) - bad_since ))
+            limit=180
+            [ "$code" != 000 ] || limit=900
+            if [ "$bad_for" -ge "$limit" ]; then
+                echo "    Last answer: ${response:0:500}" >&2
+                fail "${path} is not deploying: ${status:-no status} (HTTP ${code}) for ${bad_for}s." "${LOGS}/cloudgateway/logs/"
+            fi
         fi
-        attempt=$((attempt + 1))
-        if [ "$attempt" -ge "$max_retries" ]; then
-            echo "ERROR: ${path} did not report Deployed after $((max_retries * 10))s. Aborting." >&2
-            exit 1
-        fi
+        [ "$elapsed" -lt 3600 ] || fail "${path} did not report Deployed after ${elapsed}s." "${LOGS}/cloudgateway/logs/"
         sleep 10
     done
 }
@@ -105,25 +110,29 @@ docker compose up -d --force-recreate mde
 ./scripts/block-outbound.sh
 echo "==> Waiting for Siebel schema to be ready"
 echo "    This only waits; it never starts an import. Ready in seconds if the import is already done."
-echo "    Polling every 10s for the first 5 minutes, then every 5 minutes if still waiting."
+echo "    Polling every 10s for the first 5 minutes, then every minute if still waiting."
 db_wait_start=$(date +%s)
 # Table count for the progress message, from the log export-db.sh writes beside the dump.
 # A few system tables are exported but not imported, so progress stops just short of it.
 export_log="/opt/oracle/dumps/${DUMP_FILE%_%U.dmp}_export.log"
 db_poll_interval=10
+idle_since=""
 while true; do
-    schema_ready=$(docker compose exec -T oracle19c bash -c \
-        "echo 'SELECT count(*) FROM siebel.s_user;' | timeout 30 sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
-        2>/dev/null | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$' && echo yes || echo no)
+    [ -n "$(docker compose ps -q --status running oracle19c)" ] \
+        || fail "the database container is not running." "docker compose logs --tail 50 oracle19c"
+    db_reply=$(docker compose exec -T oracle19c bash -c \
+        "echo 'SELECT count(*) FROM siebel.s_user;' | timeout 30 sqlplus -s -L sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
+        2>&1) || true
+    schema_ready=$(grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$' <<< "$db_reply" && echo yes || echo no)
     # pgrep misses impdp's Oracle worker processes (DM/DW); dba_datapump_jobs
     # is the authoritative signal for whether an import is still executing.
     import_running=$(docker compose exec -T oracle19c bash -c \
         "echo \"SELECT count(*) FROM dba_datapump_jobs WHERE operation='IMPORT' AND state='EXECUTING';\" | timeout 30 sqlplus -s sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
         2>/dev/null | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$' && echo yes || echo no)
 
-    # The setup scripts keep working after the Data Pump job ends.
+    # Creating the database comes before the import, and the setup scripts keep working after it.
     setup_running=$(docker compose exec -T oracle19c bash -c \
-        'grep -lsa "runUserScript[s].sh" /proc/[0-9]*/cmdline' 2>/dev/null | grep -q . && echo yes || echo no)
+        'grep -lsa -e "runUserScript[s].sh" -e "createD[B].sh" /proc/[0-9]*/cmdline' 2>/dev/null | grep -q . && echo yes || echo no)
 
     if [ "$schema_ready" = "yes" ] && [ "$import_running" = "no" ] && [ "$setup_running" = "no" ]; then
         break
@@ -134,10 +143,25 @@ while true; do
         break
     fi
 
+    # Nothing is creating, importing or setting up, so waiting only helps if Oracle is still
+    # starting. A missing or empty table, or a refused password, will not fix itself.
+    if [ "$setup_running" = "no" ] && [ "$import_running" = "no" ]; then
+        : "${idle_since:=$(date +%s)}"
+        idle_limit=1800
+        ! grep -qE 'ORA-(00942|01017|01005)|^[[:space:]]*0[[:space:]]*$' <<< "$db_reply" || idle_limit=300
+        if [ $(( $(date +%s) - idle_since )) -ge "$idle_limit" ]; then
+            echo "    The database answers: $(grep -E 'ORA-|SP2-|^[[:space:]]*[0-9]+[[:space:]]*$' <<< "$db_reply" | head -1 || true)" >&2
+            echo "    ORA-01017 means ORACLE_PWD in .env is wrong. ORA-00942 or 0 means the Siebel tables were not imported." >&2
+            fail "the Siebel tables are not there and no import is running." "docker compose logs --tail 100 oracle19c, and impdp_siebel.log in the dumps directory"
+        fi
+    else
+        idle_since=""
+    fi
+
     elapsed=$(( $(date +%s) - db_wait_start ))
     if [ "$elapsed" -gt 300 ] && [ "$db_poll_interval" -eq 10 ]; then
-        db_poll_interval=300
-        echo "    [$(date '+%H:%M:%S')] Still waiting — now checking every 5 minutes."
+        db_poll_interval=60
+        echo "    [$(date '+%H:%M:%S')] Still waiting — now checking every minute."
     fi
 
     imported=$(docker compose exec -T oracle19c grep -c '. . imported' /opt/oracle/dumps/impdp_siebel.log 2>/dev/null || true)
@@ -177,6 +201,27 @@ for account in "${AI_USERNAME}:AI_USER_PWD" "${SIEBEL_ANON_USER}:SIEBEL_ANON_PWD
 done
 echo "    Import is complete; ${AI_USERNAME} and ${SIEBEL_ANON_USER} can read the Siebel tables."
 
+# Reporting copies can have all the business data and none of these. Siebel cannot start then.
+config_tables="S_APP_VER S_REPOSITORY S_WORKSPACE S_APPLET"
+config_reply=$(for t in $config_tables; do
+        echo "SELECT 'rows ${t} ' || count(*) FROM siebel.${t} WHERE rownum = 1;"
+    done | docker compose exec -T oracle19c bash -c \
+        "timeout 60 sqlplus -s -L sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" 2>&1) || true
+grep -q '^rows ' <<< "$config_reply" || grep -q 'ORA-00942' <<< "$config_reply" \
+    || fail "could not check the Siebel configuration tables: $(grep -m1 -E 'ORA-|SP2-' <<< "$config_reply" || echo "no answer from the database")"
+config_missing=""
+for t in $config_tables; do
+    grep -qE "^rows ${t} 1[[:space:]]*$" <<< "$config_reply" || config_missing+=" ${t}"
+done
+if [ -n "$config_missing" ]; then
+    grep -E 'ORA-|SP2-' <<< "$config_reply" | head -3 >&2 || true
+    echo "ERROR: this database has no Siebel configuration, so Siebel cannot start. Empty or missing:${config_missing}" >&2
+    echo "    Load it from an export of an environment that has it: ./scripts/load-config.sh NAME" >&2
+    echo "    See Troubleshooting in docs/setup-from-db-export.md. Nothing was configured." >&2
+    exit 1
+fi
+echo "    The Siebel configuration is there."
+
 ./scripts/disable-outbound-data.sh
 
 echo "==> Starting internal Tomcat (Cloud Gateway)"
@@ -186,12 +231,7 @@ echo "==> Starting external Tomcat (Application Interface)"
 docker compose exec -T --workdir /config mde bash ./start_ai_external.sh
 
 echo "==> Waiting for management API to be reachable"
-until [ "$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' \
-    "${MDE_URL}/cginfo" --user "${AI_USERNAME}:${AI_USER_PWD}")" = "200" ]; do
-    echo "    [$(date '+%H:%M:%S')] Waiting..."
-    sleep 10
-done
-echo "    [$(date '+%H:%M:%S')] Management API ready."
+wait_for "management API" 600 "${LOGS}/cloudgateway/logs/ and ${LOGS}/appinterface/logs/" gateway_api_ready
 
 echo "==> 1. Setting Cloud Gateway host info"
 api POST /cginfo "{
@@ -270,12 +310,7 @@ docker compose exec -T mde bash -c "
     ./startup.sh
 "
 echo "==> Waiting for management API after restart"
-until [ "$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' \
-    "${MDE_URL}/cginfo" --user "${AI_USERNAME}:${AI_USER_PWD}")" = "200" ]; do
-    echo "    [$(date '+%H:%M:%S')] Waiting..."
-    sleep 10
-done
-echo "    [$(date '+%H:%M:%S')] Management API ready after restart."
+wait_for "management API" 600 "${LOGS}/cloudgateway/logs/ and ${LOGS}/appinterface/logs/" gateway_api_ready
 
 echo "==> 3. Bootstrapping the Cloud Gateway registry"
 api POST /cloudgateway/bootstrapCG "{
@@ -467,6 +502,7 @@ api POST /cloudgateway/deployments/enterprises/ "{
 wait_for_deployed "/cloudgateway/deployments/enterprises/${SIEBEL_ENTERPRISE}"
 
 echo "==> 8. Deploying the Server"
+mark_server_start
 api POST /cloudgateway/deployments/servers/ "{
   \"DeploymentInfo\": {
     \"PhysicalHostIP\": \"${MDE_HOSTNAME}.${PKI_DOMAIN}:${SES_REDIRECT_PORT}\",
@@ -480,6 +516,8 @@ api POST /cloudgateway/deployments/servers/ "{
   }
 }"
 wait_for_deployed "/cloudgateway/deployments/servers/siebses1"
+# "Deployed" only means it was configured; the server can still stop right after.
+siebsrvr_came_up || server_failed "the Siebel Server stopped right after it was deployed."
 
 echo "==> 9. Deploying the Application Interface"
 api POST /cloudgateway/deployments/swsm/ "{
@@ -509,30 +547,8 @@ echo "    SWSMProfile patched to ai_profile (profile name, not node name)."
 echo "==> Waiting for Object Managers to initialise"
 echo "    First bootstrap: 20-30 min (loading Siebel repository from Oracle)."
 echo "    Re-bootstrap with existing DB: 3-5 min."
-om_wait_start=$(date +%s)
-om_warned=0
-while true; do
-    # The bare app URL always returns a static JS bootstrap page (200, never useful).
-    # ?SWECmd=Start actually hits an OM. When an OM is ready it returns the Open UI
-    # login page whose body has class "siebui-login-body". Error/loading pages don't.
-    http_out=$(curl -sk --max-time 30 -w '\n%{http_code}' \
-        "https://localhost:4443/siebel/app/publicsector/${SIEBEL_PRIMARY_LANG}?SWECmd=Start" 2>/dev/null) || true
-    status=$(printf '%s' "$http_out" | tail -n1)
-    body=$(printf '%s' "$http_out" | head -n -1)
-    if [ "$status" = "200" ] && echo "$body" | grep -qi "siebui-login-body"; then
-        break
-    fi
-    echo "    [$(date '+%H:%M:%S')] HTTP ${status} — OMs still initialising..."
-    elapsed=$(( $(date +%s) - om_wait_start ))
-    if [ "$om_warned" -eq 0 ] && [ "$elapsed" -gt 2700 ]; then
-        echo "    WARNING: OMs still not ready after 45 min — this may indicate a problem."
-        echo "    Check if Siebel Server is still alive:"
-        echo "      docker compose exec mde bash -c 'ps aux | grep siebsrvr | grep -v grep'"
-        om_warned=1
-    fi
-    sleep 15
-done
-echo "    [$(date '+%H:%M:%S')] Object managers ready."
+echo "    Stops with the reason if the Siebel Server dies meanwhile."
+WAIT_INTERVAL=15 wait_for "login page" 5400 "${SERVER_LOG_DIR}/" login_or_dead
 
 echo "==> Triggering Web Tools Object Manager initialisation in background (10-20 min)"
 curl -sk --max-time 1200 \

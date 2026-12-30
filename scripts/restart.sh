@@ -11,12 +11,8 @@ set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 set -a; source .env; set +a
 
-MDE_URL="https://localhost:4443/siebel/v1.0"
-APP_URL="https://localhost:4443/siebel/app/publicsector/${SIEBEL_PRIMARY_LANG}"
 REGISTRY_PORT="${GW_REGISTRY_PORT:-2322}"
 GATEWAY_PORT="${GW_TLS_PORT:-2320}"
-BROKER_PORT=2321    # SCBPort in bootstrap-mde.sh
-LOGS=siebel-volumes/MDE01
 LOG_DIRS=(
     siebsrvr/log
     siebsrvr/enterprises/dev01/siebses1/log
@@ -27,75 +23,13 @@ LOG_DIRS=(
 
 trap 'echo "ERROR: restart.sh stopped unexpectedly at line ${LINENO}." >&2' ERR
 
-now() { date '+%H:%M:%S'; }
-
-fail() {
-    echo "ERROR: $1" >&2
-    [ -z "${2:-}" ] || echo "    Logs: $2" >&2
-    echo "    Running restart.sh again moves these logs to ${LOGS}/previous/." >&2
-    exit 1
-}
-
-# wait_for LABEL LIMIT_SECONDS LOGS CHECK [ARGS...]: runs CHECK until it succeeds.
-wait_for() {
-    local label=$1 limit=$2 logs=$3 start elapsed
-    shift 3
-    start=$(date +%s)
-    until "$@"; do
-        elapsed=$(( $(date +%s) - start ))
-        [ "$elapsed" -lt "$limit" ] || fail "${label} was not ready after ${limit}s." "$logs"
-        echo "    [$(now)] (+${elapsed}s) Waiting for ${label}..."
-        sleep 5
-    done
-    echo "    [$(now)] ${label} ready (+$(( $(date +%s) - start ))s)."
-}
-
-port_open() {
-    docker compose exec -T mde timeout 5 bash -c "</dev/tcp/${MDE_HOSTNAME}/$1" 2>/dev/null
-}
+source scripts/lib/siebel-health.sh
+FAIL_NOTE="Running restart.sh again moves these logs to ${LOGS}/previous/."
 
 db_ready() {
     docker compose exec -T oracle19c bash -c \
         "echo 'SELECT count(*) FROM siebel.s_user;' | timeout 30 sqlplus -s -L sys/${ORACLE_PWD}@//localhost:1521/ORCLPDB1 as sysdba" \
         2>/dev/null | grep -qE '^[[:space:]]*[1-9][0-9]*[[:space:]]*$'
-}
-
-gateway_api_ready() {
-    [ "$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' \
-        "${MDE_URL}/cginfo" --user "${AI_USERNAME}:${AI_USER_PWD}")" = "200" ]
-}
-
-# The [s] stops pgrep matching a shell that has this pattern on its own command line.
-siebsrvr_running() {
-    docker compose exec -T mde pgrep -f '[s]iebsvc.*siebsrvr' > /dev/null 2>&1
-}
-
-# Returns 0 once the server accepts connections, 1 if its process has gone.
-# A failed start takes about 30 s to exit, so a missing process only counts after that.
-siebsrvr_came_up() {
-    local start elapsed
-    start=$(date +%s)
-    while true; do
-        elapsed=$(( $(date +%s) - start ))
-        if port_open "$BROKER_PORT"; then
-            echo "    [$(now)] Siebel Server accepting connections (+${elapsed}s)."
-            return 0
-        fi
-        if [ "$elapsed" -ge 40 ] && ! siebsrvr_running; then
-            return 1
-        fi
-        [ "$elapsed" -lt 600 ] || fail "the Siebel Server is running but not accepting connections after 600s." "${LOGS}/siebsrvr/log/"
-        echo "    [$(now)] (+${elapsed}s) Waiting for the Siebel Server..."
-        sleep 5
-    done
-}
-
-# The bare app URL always returns a static page with status 200. ?SWECmd=Start reaches an
-# Object Manager, which returns the login page (class "siebui-login-body") once it is ready.
-login_page_ready() {
-    local out
-    out=$(curl -sk --max-time 60 "${APP_URL}?SWECmd=Start" 2>/dev/null) || return 1
-    grep -qi "siebui-login-body" <<< "$out"
 }
 
 # Ask for the password now, not after the shutdown, and keep it fresh.
@@ -148,13 +82,14 @@ docker compose exec -T --workdir /config mde bash ./start_ai_internal.sh
 wait_for "Cloud Gateway (port ${GATEWAY_PORT})" 300 "${LOGS}/cloudgateway/logs/" port_open "$GATEWAY_PORT"
 
 echo "==> Starting Siebel Server — expect ~1 min"
+mark_server_start
 docker compose exec -T --workdir /config mde bash ./start_02_siebsrvr.sh
 if ! siebsrvr_came_up; then
     echo "    [$(now)] The Siebel Server stopped during startup. Its log:"
     docker compose exec -T mde bash -c 'tail -n 20 /siebel/mde/siebsrvr/log/siebel.log' || true
     echo "    Trying once more..."
     docker compose exec -T --workdir /config mde bash ./start_02_siebsrvr.sh
-    siebsrvr_came_up || fail "the Siebel Server stopped during startup twice." "${LOGS}/siebsrvr/log/"
+    siebsrvr_came_up || server_failed "the Siebel Server stopped during startup twice."
 fi
 
 echo "==> Starting external Tomcat (Application Interface) — expect ~45 s"
@@ -167,12 +102,7 @@ nohup ./scripts/warmup-db.sh > "$warmup_log" 2>&1 < /dev/null &
 echo "    Progress: ${warmup_log}"
 
 echo "==> Waiting for Object Managers to initialise — expect 3-5 min"
-login_or_dead() {
-    login_page_ready && return 0
-    siebsrvr_running || fail "the Siebel Server stopped while the Object Managers were starting." "${LOGS}/siebsrvr/"
-    return 1
-}
-wait_for "login page" 2700 "${LOGS}/siebsrvr/enterprises/dev01/siebses1/log/" login_or_dead
+wait_for "login page" 2700 "${SERVER_LOG_DIR}/" login_or_dead
 
 echo "==> Triggering Web Tools Object Manager initialisation in background (10-20 min)"
 nohup curl -sk --max-time 1200 "https://localhost:4443/siebel/app/webtools/${SIEBEL_PRIMARY_LANG}" \

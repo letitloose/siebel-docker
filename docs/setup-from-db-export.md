@@ -270,6 +270,19 @@ To go back and forth more often, for example to repeat a test of a SQL script, u
 
 ## Troubleshooting
 
+**The Siebel server stops during startup, and `S_APP_VER` and `S_APPLET` are empty**
+
+The source was a copy without Siebel configuration, such as one made for reporting. Load the configuration from an export of an environment that has it (`oci_dev2` in this example). The business data stays as it is:
+
+```bash
+./scripts/db-snapshot.sh save before-config
+./scripts/load-config.sh oci_dev2 --check   # shows what would be loaded
+./scripts/load-config.sh oci_dev2
+./scripts/bootstrap-mde.sh
+```
+
+Siebel then behaves like the environment the configuration came from, so the web files must come from that environment too.
+
 **Bootstrap says the import lost data or grants**
 
 Read the listed errors and `impdp_siebel.log` in the dumps directory. If something you need was lost, fix the cause, then run `./scripts/reset.sh`.

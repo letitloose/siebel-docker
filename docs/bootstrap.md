@@ -60,7 +60,13 @@ Profiles vs. deployments is the same pattern throughout: a profile is a reusable
 
 This matters because most of the state these REST calls create lives *inside the container's own filesystem* (`/siebel/mde/gtwysrvr/sys/siebns.dat` and friends), not in the bind-mounted `/persistent` or `/sfs` volumes — those stay essentially empty until the `initSiebelmde` migration script runs, which this bootstrap flow doesn't invoke. A plain `docker compose restart mde` only restarts the process; it does *not* reset that internal state, which previously caused a second run to hang indefinitely (see below). `--force-recreate` is what actually gets you a clean slate.
 
-**Bounded waits.** API calls have a time limit and the script stops at the first one that fails, and `wait_for_deployed` gives up after 360 retries (60 minutes) with a clear error rather than polling forever. Enterprise deployment in a resource-constrained dev environment takes ~30 minutes — the REST API responds quickly throughout (returning "In Progress" until the deployment completes), so a per-call timeout is not the issue; the window just needs to be wide enough to cover the actual deployment duration.
+**Bounded waits.** Every wait has a time limit, and the script stops early when waiting cannot help:
+
+- **Database:** stops if the container is down, or after 5 minutes if the Siebel tables are missing or the password is refused while no import is running. A database that is still starting gets 30 minutes. It also stops if the Siebel configuration tables are empty, because the server cannot start without them.
+- **Deployments:** up to 60 minutes, since deploying the enterprise can take about 30. Stops after 3 minutes of error replies, or 15 minutes without any reply.
+- **Siebel Server and login page:** up to 90 minutes. Stops as soon as the server process is gone, or when a component that the login page needs has crashed three times. It then prints which components crashed and the first unusual errors from the logs.
+
+The checks are in `scripts/lib/siebel-health.sh`, which `restart.sh` also uses.
 
 If a step fails:
 1. Read the printed response body — the script echoes every API response, so the error detail from Siebel is visible directly
